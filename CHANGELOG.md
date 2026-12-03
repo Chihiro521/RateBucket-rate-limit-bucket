@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Treat Claude's explicit `used_percentage` values as percentage points, so 0.5% and 1% no longer display as 50% and 100%.
+- Treat Claude's explicit `used_percentage` values as percentage points, so 0.5% and 1% are no longer misread as 50% and 100%. Existing rounding for display is unchanged.
 - Preserve the existing handling of Claude responses that use `utilization`.
 
 ## v0.1.6
