@@ -38,6 +38,22 @@ describe("claude normalizer", () => {
     expect(meters[0].confidence).toBe("medium");
   });
 
+  it("treats explicit used_percentage as percentage points", () => {
+    const meters = normalizeClaudeUsage({
+      five_hour: { used_percentage: 1 },
+      seven_day: { used_percentage: 0.5 },
+      seven_day_sonnet: { utilization: null, used_percentage: 0.25 },
+      seven_day_opus: { utilization: 0.25, used_percentage: 0.5 },
+      seven_day_omelette: { utilization: 0, used_percentage: 1 },
+      lower_bound: { used_percentage: -1 },
+      upper_bound: { used_percentage: 101 }
+    });
+
+    expect(meters.map((meter) => meter.usedPercent)).toEqual([
+      1, 0.5, 0.25, 25, 0, 0, 100
+    ]);
+  });
+
   it("normalizes extra_usage and tolerates null fields", () => {
     const meters = normalizeClaudeUsage({
       extra_usage: {

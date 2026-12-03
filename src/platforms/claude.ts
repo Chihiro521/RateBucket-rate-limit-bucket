@@ -67,9 +67,13 @@ function normalizeUsageObject(
   if (!isUsageLike(record)) {
     return null;
   }
-  const utilization =
-    getNumber(record, "utilization") ?? getNumber(record, "used_percentage");
-  const usedPercent = percentFromRatioOrPercent(utilization);
+  const utilization = getNumber(record, "utilization");
+  const usedPercentage = getNumber(record, "used_percentage");
+  const usedPercent = utilization !== null
+    ? percentFromRatioOrPercent(utilization)
+    : usedPercentage === null
+      ? null
+      : Math.max(0, Math.min(100, usedPercentage));
   const resetAt = getString(record, "resets_at");
   const total = getNumber(record, "monthly_limit");
   const used = getNumber(record, "used_credits");
