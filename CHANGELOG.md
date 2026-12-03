@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.7
+
+### Fixed
+
+- Treat Claude's explicit `used_percentage` values as percentage points, so 0.5% and 1% are no longer misread as 50% and 100%. Existing rounding for display is unchanged.
+- Preserve the existing handling of Claude responses that use `utilization`.
+
 ## v0.1.6
 
 Prepared on 2026-10-26 for synchronized Chrome Web Store and GitHub publication.
