@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.8
 
 - Show the active ChatGPT workspace's plan by default. Expand Subscription to see the other workspaces on the same login, with duplicate aliases removed.
 - Distinguish renewal from expiry, label free plans, and keep cached subscription dates scoped to the active workspace.

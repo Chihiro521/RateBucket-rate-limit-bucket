@@ -12,7 +12,7 @@ This project is an independent personal-use tool. It is not affiliated with Open
 
 RateBucket can be installed from source, and Chrome Web Store submission/update materials are maintained under `chrome-webstore-archive/`.
 
-The source version is v0.1.7. See [CHANGELOG.md](CHANGELOG.md) for changes and [GitHub Releases](https://github.com/Chihiro521/RateBucket-rate-limit-bucket/releases) for published packages.
+The source version is v0.1.8. Download published packages from [GitHub Releases](https://github.com/Chihiro521/RateBucket-rate-limit-bucket/releases). See the [v0.1.8 announcement](docs/releases/v0.1.8.md) and [CHANGELOG.md](CHANGELOG.md) for updates.
 
 Before each public Chrome Web Store release or update, review the store listing copy, hosted privacy policy, permissions, screenshots, and bundled visual assets so they match the current extension behavior.
 
