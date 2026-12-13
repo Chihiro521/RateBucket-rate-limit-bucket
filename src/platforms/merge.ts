@@ -42,6 +42,14 @@ export function mergeUsageSnapshots(
   }
 
   const normalizedExisting = withObservedAt(existing, existing.updatedAt);
+  // An accounts check replaces the entire workspace list, including removals.
+  const current = normalizedExisting.meters.find((meter) => meter.key === "chatgpt:subscription");
+  const next = normalizedIncoming.meters.find((meter) => meter.key === "chatgpt:subscription");
+  if (current && next) {
+    const older = (next.requestStartedAt ?? next.observedAt ?? 0) < (current.requestStartedAt ?? current.observedAt ?? 0);
+    const superseded = older ? normalizedIncoming : normalizedExisting;
+    superseded.meters = superseded.meters.filter((meter) => meter.rawKind !== "chatgpt.subscription");
+  }
   normalizedExisting.meters = normalizedExisting.meters.map((meter) => expireImageLimit(meter, now, existing.updatedAt));
   normalizedIncoming.meters = normalizedIncoming.meters.map((meter) => {
     const previous = normalizedExisting.meters.find((item) => item.key === meter.key);

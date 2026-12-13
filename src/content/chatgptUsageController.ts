@@ -1,7 +1,7 @@
 import { CHATGPT_USAGE_ENDPOINTS, normalizeChatGptEndpoint } from "../platforms/chatgpt";
 import { IMAGE_GENERATION_KEY, clearImageLimit, imageLimitMeter, imageSignal } from "../platforms/chatgptImage";
 import { expireImageLimit, mergeUsageSnapshots, shouldRetainMeter } from "../platforms/merge";
-import { hasMeaningfulValue, isChatPassPath } from "../platforms/presentation";
+import { CHATGPT_SUBSCRIPTION_REFRESH_MS, hasMeaningfulValue, isChatPassPath } from "../platforms/presentation";
 import type { BridgeResponse, EndpointKey, UsageEndpointFetcher, UsageMeter, UsageSnapshot } from "../platforms/types";
 import { sameUsageValues } from "./usagePolling";
 
@@ -28,6 +28,7 @@ export class ChatGptUsageController {
   private lastImageObservation = 0;
   private loading = 0;
   private scopeLoad?: Promise<void>;
+  private subscriptionTimer?: ReturnType<typeof setTimeout>;
   private writes = Promise.resolve();
   private disposed = false;
   private now: () => number;
@@ -35,6 +36,8 @@ export class ChatGptUsageController {
   constructor(private options: Options) { this.now = options.now ?? Date.now; }
 
   reset(): void {
+    clearTimeout(this.subscriptionTimer);
+    this.subscriptionTimer = undefined;
     this.epoch++;
     this.scope = undefined;
     this.scopeLoad = undefined;
@@ -48,7 +51,7 @@ export class ChatGptUsageController {
     this.options.onSnapshot(null);
   }
 
-  destroy(): void { this.disposed = true; this.epoch++; }
+  destroy(): void { clearTimeout(this.subscriptionTimer); this.disposed = true; this.epoch++; }
 
   async refresh(reason: Reason = "poll"): Promise<void> {
     if (this.disposed) return;
@@ -63,6 +66,10 @@ export class ChatGptUsageController {
     }
     const epoch = this.epoch;
     const queries: Promise<void>[] = [];
+    if (this.scope && (reason === "manual" || (reason === "poll" && !this.subscriptionTimer))) {
+      const check = this.refreshSubscriptions(reason === "manual");
+      if (check) queries.push(check);
+    }
     for (const key of CHATGPT_USAGE_ENDPOINTS) {
       const state = this.state(key);
       if (state.flight) { queries.push(state.flight); continue; }
@@ -122,6 +129,24 @@ export class ChatGptUsageController {
     this.accept(meters, observedAt);
   }
 
+  private refreshSubscriptions(force: boolean): Promise<void> | undefined {
+    const key = "chatgpt:accountsCheck";
+    const state = this.state(key);
+    if (state.flight) return state.flight;
+    const now = this.now();
+    if (state.retryAt > now) return;
+    const crossed = this.snapshot?.meters.some((meter) => {
+      if (meter.rawKind !== "chatgpt.subscription" || typeof meter.resetAt !== "string") return false;
+      const due = Date.parse(meter.resetAt);
+      return state.lastSuccess < due && due <= now;
+    });
+    if (!force && !crossed && state.lastSuccess && now - state.lastSuccess < CHATGPT_SUBSCRIPTION_REFRESH_MS) return;
+    const flight = this.query(key, state, this.epoch);
+    state.flight = flight;
+    void flight.finally(() => { if (state.flight === flight) state.flight = undefined; });
+    return flight;
+  }
+
   private state(key: EndpointKey): EndpointState {
     let state = this.states.get(key);
     if (!state) { state = { lastSuccess: 0, retryAt: 0, failures: 0 }; this.states.set(key, state); }
@@ -132,7 +157,14 @@ export class ChatGptUsageController {
     if (!scope) return;
     if (this.scope === scope) { await this.scopeLoad; return; }
     const epoch = this.epoch;
+    if (this.scope) this.states.clear();
     this.scope = scope;
+    // Give the page's own accounts check a chance to arrive before a fallback.
+    clearTimeout(this.subscriptionTimer);
+    this.subscriptionTimer = setTimeout(() => {
+      this.subscriptionTimer = undefined;
+      if (!this.disposed && this.scope === scope) void this.refreshSubscriptions(false);
+    }, 2_000);
     this.snapshot = null;
     this.options.onSnapshot(null);
     this.lastImageRequest = 0;

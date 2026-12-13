@@ -19,6 +19,9 @@
     }
     return null;
   }
+  function asBoolean(value) {
+    return typeof value === "boolean" ? value : null;
+  }
   function getRecord(record, key) {
     return asRecord(record[key]);
   }
@@ -27,6 +30,11 @@
   }
   function getString(record, key) {
     return asString(record[key]);
+  }
+  function sessionAccount(json) {
+    const root = asRecord(json);
+    const account = root && getRecord(root, "account");
+    return account ? getString(account, "id")?.trim() || void 0 : void 0;
   }
   class ChatGptSession {
     constructor(fetcher, changed, now = Date.now) {
@@ -37,15 +45,14 @@
     cached;
     flight;
     account;
-    accountKnown = false;
+    lastSessionAccount;
     user;
     epoch = 0;
     observeAccount(value) {
       if (value === null) return;
-      const account = value.trim() || void 0;
-      if (this.accountKnown && account === this.account) return;
+      const account = value.trim();
+      if (account === this.account) return;
       this.account = account;
-      this.accountKnown = true;
       this.invalidate();
       this.changed();
     }
@@ -58,10 +65,12 @@
       const root = asRecord(json);
       const user = root ? getRecord(root, "user") : null;
       const id = user ? getString(user, "id") ?? void 0 : void 0;
-      if (id && this.user && id !== this.user) {
-        this.user = id;
-        this.account = void 0;
-        this.accountKnown = false;
+      const next = sessionAccount(json);
+      const switched = id && this.user && id !== this.user;
+      if (id) this.user = id;
+      if (switched || next && next !== this.account) {
+        this.account = next;
+        this.lastSessionAccount = next;
         this.invalidate();
         this.changed();
       }
@@ -73,8 +82,6 @@
       if (this.cached && this.cached.expires > this.now()) return Promise.resolve(this.cached);
       if (this.flight) return this.flight;
       const epoch = this.epoch;
-      const account = this.account;
-      const accountKnown = this.accountKnown;
       const flight = (async () => {
         const response = await this.fetcher("https://chatgpt.com/api/auth/session", { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(1e4) });
         const root = response.ok ? asRecord(await response.json()) : null;
@@ -83,16 +90,20 @@
         const userRecord = root ? getRecord(root, "user") : null;
         const user = userRecord ? getString(userRecord, "id") ?? void 0 : void 0;
         if (epoch !== this.epoch) throw new Error("Account context changed");
-        if (user && this.user && user !== this.user) {
+        const next = sessionAccount(root);
+        if (user && this.user && user !== this.user || next && this.lastSessionAccount && this.lastSessionAccount !== next && next !== this.account) {
           this.user = user;
-          this.account = void 0;
-          this.accountKnown = false;
+          this.account = next;
+          this.lastSessionAccount = next;
           this.invalidate();
           this.changed();
           throw new Error("Account context changed");
         }
         this.user = user;
-        const scopeKey = user && accountKnown ? Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${user}|${account ?? "personal"}`)))).map((byte) => byte.toString(16).padStart(2, "0")).join("") : void 0;
+        if (next) this.lastSessionAccount = next;
+        this.account ??= next;
+        const account = this.account;
+        const scopeKey = user && account !== void 0 ? Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${user}|${account || "personal"}`)))).map((byte) => byte.toString(16).padStart(2, "0")).join("") : void 0;
         if (epoch !== this.epoch) throw new Error("Account context changed");
         const result = { token, user, account, scopeKey, expires: this.now() + 6e4 };
         this.cached = result;
@@ -104,6 +115,55 @@
       }).catch(() => void 0);
       return flight;
     }
+  }
+  function dateField(record, key) {
+    const value = getString(record, key);
+    return value && Number.isFinite(Date.parse(value)) ? value : null;
+  }
+  function selectChatGptWorkspaces(json, activeId) {
+    const root = asRecord(json);
+    const accounts = root && getRecord(root, "accounts");
+    if (!accounts) return [];
+    const unique = /* @__PURE__ */ new Map();
+    for (const [key, value] of Object.entries(accounts)) {
+      const record = asRecord(value);
+      if (!record || key === "default") continue;
+      const id = getString(getRecord(record, "account") ?? {}, "account_id") || key;
+      unique.set(id, record);
+    }
+    const alias = getRecord(accounts, "default");
+    const defaultId = alias && getString(getRecord(alias, "account") ?? {}, "account_id");
+    if (alias && !unique.has(defaultId ?? "") && (defaultId || !unique.size)) {
+      unique.set(defaultId || "default", alias);
+    }
+    const entries = [...unique.values()];
+    let current;
+    if (activeId) {
+      current = unique.get(activeId) ?? entries.find((row) => row === accounts[activeId]);
+    } else if (activeId === "") {
+      const personal = entries.filter((row) => getRecord(row, "account")?.structure === "personal");
+      if (personal.length === 1) current = personal[0];
+      else if (entries.length === 1 && !getRecord(entries[0], "account")?.structure) current = entries[0];
+    } else if (entries.length === 1) {
+      current = entries[0];
+    }
+    if (!current) return [];
+    return [current, ...entries.filter((row) => row !== current)].map((row) => {
+      const account = getRecord(row, "account") ?? {};
+      const entitlement = getRecord(row, "entitlement") ?? {};
+      const last = getRecord(row, "last_active_subscription") ?? {};
+      return {
+        structure: getString(account, "structure"),
+        name: account.structure === "workspace" ? getString(account, "name")?.trim().slice(0, 120) : void 0,
+        plan: getString(account, "plan_type"),
+        subscription: getString(entitlement, "subscription_plan"),
+        active: asBoolean(entitlement.has_active_subscription),
+        expires: dateField(entitlement, "expires_at"),
+        renews: dateField(entitlement, "renews_at"),
+        cancels: dateField(entitlement, "cancels_at"),
+        willRenew: asBoolean(last.will_renew) ?? asBoolean(entitlement.will_renew)
+      };
+    });
   }
   const MAX_TEXT = 16384;
   function classifyImageReport(text) {
@@ -306,6 +366,7 @@
   function isBridgeRequest(value) {
     return isRecord(value) && value.source === SOURCE && value.direction === "content-to-main" && typeof value.requestId === "string" && typeof value.action === "string" && typeof value.platform === "string";
   }
+  const MUSE_CHUNK_PATH = /^\/_next\/static\/(?:immutable\/)?chunks\/.+\.js$/;
   function findMuseSubscriptionAction(script) {
     return /createServerReference\s*\)?\s*\(\s*["']([a-f0-9]{40,64})["'][^;]{0,250}?["']fetchSubscriptionAction["']/i.exec(script)?.[1] ?? null;
   }
@@ -377,29 +438,41 @@
         throw new Error("Muse 额度接口已更新，请重新加载页面");
       } catch (error) {
         const timeoutMessage = stage === "discovery" ? "识别 Muse 额度接口超时，请刷新页面后重试" : stage === "request" ? "Muse 额度请求超时，请稍后刷新" : "Muse 额度响应读取超时，请稍后刷新";
-        return { ...base, ok: false, error: { code: controller.signal.aborted ? "NETWORK_ERROR" : "UNKNOWN", message: controller.signal.aborted ? timeoutMessage : error instanceof Error ? error.message : "Muse 额度查询失败" } };
+        return { ...base, ok: false, error: { code: controller.signal.aborted || error instanceof TypeError ? "NETWORK_ERROR" : "UNKNOWN", message: controller.signal.aborted ? timeoutMessage : error instanceof Error ? error.message : "Muse 额度查询失败" } };
       } finally {
         window.clearTimeout(timeout);
       }
     }
     async discoverAction(signal) {
       while (!signal.aborted) {
-        const urls = Array.from(new Set(Array.from(this.pageDocument.scripts).map((script) => script.src))).filter((src) => {
-          try {
-            const url = new URL(src);
-            return url.origin === this.origin && /^\/_next\/static\/chunks\/.*\.js$/.test(url.pathname) && !this.scannedScripts.has(src);
-          } catch {
-            return false;
-          }
-        }).reverse();
-        const actionId = await this.scanScripts(urls, signal);
-        if (actionId) return actionId;
+        const urls = this.unscannedScripts();
+        const knownUrls = new Set(urls);
+        const scanController = new AbortController();
+        const abortScan = () => scanController.abort();
+        const restartForNewChunks = () => {
+          if (this.unscannedScripts().some((url) => !knownUrls.has(url))) abortScan();
+        };
+        const observer = new MutationObserver(restartForNewChunks);
+        observer.observe(this.pageDocument, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+        signal.addEventListener("abort", abortScan, { once: true });
+        try {
+          if (signal.aborted) abortScan();
+          restartForNewChunks();
+          const actionId = await this.scanScripts(urls, scanController.signal);
+          if (actionId) return actionId;
+        } catch (error) {
+          if (signal.aborted || !scanController.signal.aborted) throw error;
+          continue;
+        } finally {
+          observer.disconnect();
+          signal.removeEventListener("abort", abortScan);
+        }
         await new Promise((resolve, reject) => {
           if (signal.aborted) {
             reject(new Error("Muse action discovery timed out"));
             return;
           }
-          const observer = new MutationObserver(() => {
+          const observer2 = new MutationObserver(() => {
             cleanup();
             resolve();
           });
@@ -408,18 +481,28 @@
             reject(new Error("Muse action discovery timed out"));
           };
           const cleanup = () => {
-            observer.disconnect();
+            observer2.disconnect();
             signal.removeEventListener("abort", abort);
           };
-          observer.observe(this.pageDocument, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+          observer2.observe(this.pageDocument, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
           signal.addEventListener("abort", abort, { once: true });
-          if (Array.from(this.pageDocument.scripts).some((script) => !this.scannedScripts.has(script.src) && urls.includes(script.src) === false && script.src.startsWith(`${this.origin}/_next/static/chunks/`))) {
+          if (this.unscannedScripts().some((url) => !knownUrls.has(url))) {
             cleanup();
             resolve();
           }
         });
       }
       throw new Error("Muse action discovery timed out");
+    }
+    unscannedScripts() {
+      return Array.from(new Set(Array.from(this.pageDocument.scripts).map((script) => script.src))).filter((src) => {
+        try {
+          const url = new URL(src);
+          return url.origin === this.origin && MUSE_CHUNK_PATH.test(url.pathname) && !this.scannedScripts.has(src);
+        } catch {
+          return false;
+        }
+      }).reverse();
     }
     scanScripts(urls, signal) {
       if (!urls.length) return Promise.resolve(null);
@@ -722,6 +805,7 @@
     const requestedAt = Date.now();
     const context = chatGptContext;
     let scopeKey;
+    let activeAccount;
     const controller = new AbortController();
     if (endpoint.platform === "chatgpt") chatGptControllers.add(controller);
     const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -733,6 +817,7 @@
         headers.Authorization = `Bearer ${session.token}`;
         if (session.account) headers["ChatGPT-Account-ID"] = session.account;
         scopeKey = session.scopeKey;
+        activeAccount = session.account;
       }
       const response = await ownedFetch(endpoint.url, {
         method: endpoint.method,
@@ -805,7 +890,7 @@
         ok: true,
         platform: endpoint.platform,
         endpointKey,
-        json,
+        json: endpointKey === "chatgpt:accountsCheck" ? { workspaces: selectChatGptWorkspaces(json, activeAccount) } : json,
         ...endpoint.platform === "chatgpt" ? { scopeKey, requestStartedAt: requestedAt, observedAt: Date.now() } : {}
       };
     } catch (error) {
@@ -867,8 +952,14 @@
         }
         if (usageRequest?.platform === "chatgpt") {
           if (response.ok) {
-            void response.clone().json().then((json) => {
-              if (context === chatGptContext) postInterceptedUsage({
+            void response.clone().json().then(async (json) => {
+              if (context !== chatGptContext) return;
+              if (usageRequest.endpointKey === "chatgpt:accountsCheck") {
+                const session = await chatGptSession.read();
+                if (context !== chatGptContext) return;
+                json = { workspaces: selectChatGptWorkspaces(json, session.account) };
+              }
+              postInterceptedUsage({
                 ...usageRequest,
                 json,
                 scopeKey: scopeKey ?? chatGptSession.scope(),

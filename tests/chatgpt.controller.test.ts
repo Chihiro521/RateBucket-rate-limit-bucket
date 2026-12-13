@@ -20,6 +20,58 @@ function setup(fetcher: (key: EndpointKey) => Promise<BridgeResponse>) {
 }
 
 describe("ChatGPT refresh controller", () => {
+  it("rechecks once when another workspace reaches its renewal date", async () => {
+    vi.useFakeTimers();
+    const base = 1_700_000_000_000;
+    const workspaces = [
+      { structure: "personal", plan: "free" },
+      { structure: "workspace", plan: "team", renews: new Date(base + 30_000).toISOString(), willRenew: true }
+    ];
+    const fetcher = vi.fn(async (key: EndpointKey) => key === "chatgpt:accountsCheck"
+      ? { ...response(key), json: { workspaces } } : response(key));
+    const s = setup(fetcher);
+    try {
+      await s.controller.acceptIntercept("chatgpt:accountsCheck", { workspaces }, base, base, "scope-a");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(fetcher).not.toHaveBeenCalled();
+      s.advance(30_000);
+      await s.controller.refresh();
+      s.advance(30_000);
+      await s.controller.refresh();
+      expect(fetcher.mock.calls.filter(([key]) => key === "chatgpt:accountsCheck")).toHaveLength(1);
+    } finally {
+      s.controller.destroy();
+      vi.useRealTimers();
+    }
+  });
+  it("uses a single fallback per workspace, skips it after page capture and supports manual refresh", async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(async (key: EndpointKey) => key === "chatgpt:accountsCheck"
+      ? { ...response(key), json: subscription("2027-01-09T23:04:28Z") } : response(key));
+    const s = setup(fetcher);
+    const checks = () => fetcher.mock.calls.filter(([key]) => key === "chatgpt:accountsCheck").length;
+    try {
+      await s.controller.refresh("startup");
+      expect(checks()).toBe(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(checks()).toBe(1);
+      expect(s.latest()?.meters.some((m) => m.key === "chatgpt:subscription")).toBe(true);
+      s.advance(30_000);
+      await s.controller.refresh("poll");
+      expect(checks()).toBe(1);
+      await s.controller.refresh("manual");
+      expect(checks()).toBe(2);
+      s.controller.reset();
+      await s.controller.acceptIntercept("chatgpt:accountsCheck", subscription("2027-02-08T11:38:16Z"),
+        1_700_000_030_000, undefined, "scope-b");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(checks()).toBe(2);
+      expect(s.latest()?.meters[0]?.resetAt).toBe("2027-02-08T11:38:16Z");
+    } finally {
+      s.controller.destroy();
+      vi.useRealTimers();
+    }
+  });
   it("clears a daily limit immediately when an image succeeds before the estimated recovery time", async () => {
     const s = setup(async (key) => response(key)), base = 1_700_000_000_000;
     await s.controller.acceptIntercept("chatgpt:imageGeneration", { kind: "daily_limit", evidence: "assistant", cooldownSeconds: 71_880 }, base, base, "scope-a");

@@ -1,35 +1,5 @@
 (function() {
   "use strict";
-  const STALE_METER_MS = 2 * 6e4;
-  function isChatPassPath(path) {
-    return path.split(/[.:]/).some((part) => part.replaceAll("_", "").toLowerCase().startsWith("chatpass"));
-  }
-  function hasMeaningfulValue(meter) {
-    return Boolean(meter.displayValue?.trim()) || meter.quotaState === "blocked" || meter.quotaState === "unknown" || meter.metricKind === "subscription" || meter.rawKind === "chatgpt.subscription" || [meter.remaining, meter.total, meter.used, meter.remainingPercent, meter.usedPercent].some((value) => typeof value === "number" && Number.isFinite(value)) || meter.label === "Credits (unlimited)";
-  }
-  function isAlertMeter(meter) {
-    if (meter.metricKind === "balance" || meter.metricKind === "subscription" || meter.rawKind === "credits" || meter.rawKind === "chatgpt.subscription" || meter.source === "estimate") {
-      return false;
-    }
-    if (meter.quotaState === "blocked") return true;
-    if (meter.quotaState === "unknown") return false;
-    return typeof meter.remaining === "number" && meter.remaining <= 0 || typeof meter.remainingPercent === "number" && meter.remainingPercent <= 5 || typeof meter.usedPercent === "number" && meter.usedPercent >= 95;
-  }
-  function meterProgress(meter) {
-    if (meter.metricKind === "balance" || meter.metricKind === "subscription" || meter.rawKind === "credits" || meter.rawKind === "chatgpt.subscription") return null;
-    const clamp2 = (value) => Math.max(0, Math.min(100, value));
-    if (typeof meter.remainingPercent === "number") return clamp2(meter.remainingPercent);
-    if (typeof meter.usedPercent === "number") return clamp2(meter.usedPercent);
-    if (typeof meter.total === "number" && meter.total > 0) {
-      if (typeof meter.used === "number") return clamp2(meter.used / meter.total * 100);
-      if (typeof meter.remaining === "number") return clamp2((meter.total - meter.remaining) / meter.total * 100);
-    }
-    return null;
-  }
-  function chatGptPrimaryMeter(meters) {
-    const quotas = meters.filter((meter) => hasMeaningfulValue(meter) && !isChatPassPath(meter.key) && meter.metricKind !== "balance" && meter.metricKind !== "subscription" && meter.unit !== "bytes" && meter.rawKind !== "credits" && meter.rawKind !== "chatgpt.subscription" && meter.source !== "estimate");
-    return quotas.find((meter) => meter.quotaState === "blocked") ?? quotas.find((meter) => meter.key === "wham:primary_window") ?? quotas.find((meter) => meter.key === "wham:secondary_window") ?? quotas.find((meter) => meter.quotaState !== "unknown") ?? quotas[0];
-  }
   function isRecord(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
   }
@@ -76,6 +46,128 @@
   }
   function titleFromKey(key2) {
     return key2.replace(/[_-]+/g, " ").trim().replace(/\w\S*/g, (word) => word[0].toUpperCase() + word.slice(1));
+  }
+  const plans = {
+    free: "Free",
+    go: "Go",
+    plus: "Plus",
+    pro: "Pro",
+    prolite: "Pro Lite",
+    team: "Business",
+    business: "Business",
+    enterprise: "Enterprise",
+    edu: "Edu"
+  };
+  function planName(value) {
+    const key2 = value?.toLowerCase().replace(/[^a-z]/g, "").replace(/^chatgpt/, "").replace(/plan$/, "");
+    return key2 && Object.hasOwn(plans, key2) ? plans[key2] : void 0;
+  }
+  function dateField(record, key2) {
+    const value = getString(record, key2);
+    return value && Number.isFinite(Date.parse(value)) ? value : null;
+  }
+  function selectChatGptWorkspaces(json, activeId) {
+    const root = asRecord(json);
+    const accounts = root && getRecord(root, "accounts");
+    if (!accounts) return [];
+    const unique2 = /* @__PURE__ */ new Map();
+    for (const [key2, value] of Object.entries(accounts)) {
+      const record = asRecord(value);
+      if (!record || key2 === "default") continue;
+      const id = getString(getRecord(record, "account") ?? {}, "account_id") || key2;
+      unique2.set(id, record);
+    }
+    const alias = getRecord(accounts, "default");
+    const defaultId = alias && getString(getRecord(alias, "account") ?? {}, "account_id");
+    if (alias && !unique2.has(defaultId ?? "") && (defaultId || !unique2.size)) {
+      unique2.set(defaultId || "default", alias);
+    }
+    const entries = [...unique2.values()];
+    let current;
+    if (entries.length === 1) {
+      current = entries[0];
+    }
+    if (!current) return [];
+    return [current, ...entries.filter((row) => row !== current)].map((row) => {
+      const account = getRecord(row, "account") ?? {};
+      const entitlement = getRecord(row, "entitlement") ?? {};
+      const last = getRecord(row, "last_active_subscription") ?? {};
+      return {
+        structure: getString(account, "structure"),
+        name: account.structure === "workspace" ? getString(account, "name")?.trim().slice(0, 120) : void 0,
+        plan: getString(account, "plan_type"),
+        subscription: getString(entitlement, "subscription_plan"),
+        active: asBoolean(entitlement.has_active_subscription),
+        expires: dateField(entitlement, "expires_at"),
+        renews: dateField(entitlement, "renews_at"),
+        cancels: dateField(entitlement, "cancels_at"),
+        willRenew: asBoolean(last.will_renew) ?? asBoolean(entitlement.will_renew)
+      };
+    });
+  }
+  function normalizeChatGptAccountsCheck(json, source = "api", activeId) {
+    const projected = asRecord(json)?.workspaces;
+    const rows = Array.isArray(projected) ? projected : selectChatGptWorkspaces(json);
+    const meters = [];
+    for (const [index, value] of rows.entries()) {
+      const row = asRecord(value);
+      if (!row) continue;
+      const subscription = getString(row, "subscription");
+      const plan = planName(getString(row, "plan")) ?? planName(subscription);
+      const free = plan === "Free";
+      const expires = dateField(row, "expires");
+      const renews = dateField(row, "renews");
+      const cancels = dateField(row, "cancels");
+      const continuing = row.willRenew !== false && !cancels && row.active !== false;
+      const renewal = continuing && (row.willRenew === true || !expires) ? renews : null;
+      const resetAt = free ? null : renewal ?? expires ?? cancels;
+      if (!resetAt && asBoolean(row.active) === null && !subscription && !plan && !row.structure) continue;
+      const kind = row.structure === "workspace" || !row.structure && plan === "Business" ? "workspace" : "personal";
+      meters.push({
+        key: index === 0 ? "chatgpt:subscription" : `chatgpt:subscription:${index}`,
+        label: "ChatGPT subscription",
+        workspace: { kind, plan, name: kind === "workspace" ? getString(row, "name")?.trim().slice(0, 120) : void 0 },
+        requestKind: resetAt ? renewal ? "renews" : "expires" : void 0,
+        modelName: subscription ?? plan,
+        resetAt,
+        source,
+        confidence: resetAt || free ? "high" : "medium",
+        metricKind: "subscription",
+        rawKind: "chatgpt.subscription"
+      });
+    }
+    return meters[0]?.key === "chatgpt:subscription" ? meters : [];
+  }
+  const STALE_METER_MS = 2 * 6e4;
+  const CHATGPT_SUBSCRIPTION_REFRESH_MS = 6 * 60 * 6e4;
+  function isChatPassPath(path) {
+    return path.split(/[.:]/).some((part) => part.replaceAll("_", "").toLowerCase().startsWith("chatpass"));
+  }
+  function hasMeaningfulValue(meter) {
+    return Boolean(meter.displayValue?.trim()) || meter.quotaState === "blocked" || meter.quotaState === "unknown" || meter.metricKind === "subscription" || meter.rawKind === "chatgpt.subscription" || [meter.remaining, meter.total, meter.used, meter.remainingPercent, meter.usedPercent].some((value) => typeof value === "number" && Number.isFinite(value)) || meter.label === "Credits (unlimited)";
+  }
+  function isAlertMeter(meter) {
+    if (meter.metricKind === "balance" || meter.metricKind === "subscription" || meter.rawKind === "credits" || meter.rawKind === "chatgpt.subscription" || meter.source === "estimate") {
+      return false;
+    }
+    if (meter.quotaState === "blocked") return true;
+    if (meter.quotaState === "unknown") return false;
+    return typeof meter.remaining === "number" && meter.remaining <= 0 || typeof meter.remainingPercent === "number" && meter.remainingPercent <= 5 || typeof meter.usedPercent === "number" && meter.usedPercent >= 95;
+  }
+  function meterProgress(meter) {
+    if (meter.metricKind === "balance" || meter.metricKind === "subscription" || meter.rawKind === "credits" || meter.rawKind === "chatgpt.subscription") return null;
+    const clamp2 = (value) => Math.max(0, Math.min(100, value));
+    if (typeof meter.remainingPercent === "number") return clamp2(meter.remainingPercent);
+    if (typeof meter.usedPercent === "number") return clamp2(meter.usedPercent);
+    if (typeof meter.total === "number" && meter.total > 0) {
+      if (typeof meter.used === "number") return clamp2(meter.used / meter.total * 100);
+      if (typeof meter.remaining === "number") return clamp2((meter.total - meter.remaining) / meter.total * 100);
+    }
+    return null;
+  }
+  function chatGptPrimaryMeter(meters) {
+    const quotas = meters.filter((meter) => hasMeaningfulValue(meter) && !isChatPassPath(meter.key) && meter.metricKind !== "balance" && meter.metricKind !== "subscription" && meter.unit !== "bytes" && meter.rawKind !== "credits" && meter.rawKind !== "chatgpt.subscription" && meter.source !== "estimate");
+    return quotas.find((meter) => meter.quotaState === "blocked") ?? quotas.find((meter) => meter.key === "wham:primary_window") ?? quotas.find((meter) => meter.key === "wham:secondary_window") ?? quotas.find((meter) => meter.quotaState !== "unknown") ?? quotas[0];
   }
   const FEATURE_LABELS$1 = {
     deep_research: "Deep Research",
@@ -395,52 +487,6 @@
       meters.push(direct);
     }
     return meters;
-  }
-  function normalizeChatGptAccountsCheck(json, source = "api") {
-    const root = asRecord(json);
-    const accounts = root ? getRecord(root, "accounts") : null;
-    if (!accounts) {
-      return [];
-    }
-    const account = accountCheckRecord(accounts);
-    const entitlement = account ? getRecord(account, "entitlement") : null;
-    if (!entitlement) {
-      return [];
-    }
-    const expiresAt = getString(entitlement, "expires_at");
-    const renewsAt = getString(entitlement, "renews_at");
-    const hasActiveSubscription = asBoolean(entitlement.has_active_subscription);
-    const subscriptionPlan = getString(entitlement, "subscription_plan");
-    const resetAt = expiresAt ?? renewsAt;
-    if (!resetAt && hasActiveSubscription === null && !subscriptionPlan) {
-      return [];
-    }
-    return [
-      {
-        key: "chatgpt:subscription",
-        label: "ChatGPT subscription",
-        requestKind: expiresAt ? "expires" : renewsAt ? "renews" : void 0,
-        modelName: subscriptionPlan ?? void 0,
-        resetAt,
-        source,
-        confidence: resetAt ? "high" : "medium",
-        metricKind: "subscription",
-        rawKind: "chatgpt.subscription"
-      }
-    ];
-  }
-  function accountCheckRecord(accounts) {
-    const defaultAccount = getRecord(accounts, "default");
-    if (defaultAccount) {
-      return defaultAccount;
-    }
-    for (const value of Object.values(accounts)) {
-      const record = asRecord(value);
-      if (record) {
-        return record;
-      }
-    }
-    return null;
   }
   function normalizeCodexUsageRecordTree(root, rootPath, source) {
     const candidates = collectCodexUsageCandidates(root, rootPath);
@@ -933,6 +979,13 @@
       };
     }
     const normalizedExisting = withObservedAt(existing, existing.updatedAt);
+    const current = normalizedExisting.meters.find((meter) => meter.key === "chatgpt:subscription");
+    const next = normalizedIncoming.meters.find((meter) => meter.key === "chatgpt:subscription");
+    if (current && next) {
+      const older = (next.requestStartedAt ?? next.observedAt ?? 0) < (current.requestStartedAt ?? current.observedAt ?? 0);
+      const superseded = older ? normalizedIncoming : normalizedExisting;
+      superseded.meters = superseded.meters.filter((meter) => meter.rawKind !== "chatgpt.subscription");
+    }
     normalizedExisting.meters = normalizedExisting.meters.map((meter) => expireImageLimit(meter, now, existing.updatedAt));
     normalizedIncoming.meters = normalizedIncoming.meters.map((meter) => {
       const previous = normalizedExisting.meters.find((item) => item.key === meter.key);
@@ -1056,6 +1109,7 @@
       label: meter.label,
       displayValue: meter.displayValue,
       modelName: meter.modelName,
+      workspace: meter.workspace,
       requestKind: meter.requestKind,
       remaining: meter.remaining,
       total: meter.total,
@@ -1090,10 +1144,13 @@
     lastImageObservation = 0;
     loading = 0;
     scopeLoad;
+    subscriptionTimer;
     writes = Promise.resolve();
     disposed = false;
     now;
     reset() {
+      clearTimeout(this.subscriptionTimer);
+      this.subscriptionTimer = void 0;
       this.epoch++;
       this.scope = void 0;
       this.scopeLoad = void 0;
@@ -1107,6 +1164,7 @@
       this.options.onSnapshot(null);
     }
     destroy() {
+      clearTimeout(this.subscriptionTimer);
       this.disposed = true;
       this.epoch++;
     }
@@ -1123,6 +1181,10 @@
       }
       const epoch = this.epoch;
       const queries = [];
+      if (this.scope && (reason === "manual" || reason === "poll" && !this.subscriptionTimer)) {
+        const check = this.refreshSubscriptions(reason === "manual");
+        if (check) queries.push(check);
+      }
       for (const key2 of CHATGPT_USAGE_ENDPOINTS) {
         const state = this.state(key2);
         if (state.flight) {
@@ -1194,6 +1256,25 @@
       state.failures = 0;
       this.accept(meters, observedAt);
     }
+    refreshSubscriptions(force) {
+      const key2 = "chatgpt:accountsCheck";
+      const state = this.state(key2);
+      if (state.flight) return state.flight;
+      const now = this.now();
+      if (state.retryAt > now) return;
+      const crossed = this.snapshot?.meters.some((meter) => {
+        if (meter.rawKind !== "chatgpt.subscription" || typeof meter.resetAt !== "string") return false;
+        const due = Date.parse(meter.resetAt);
+        return state.lastSuccess < due && due <= now;
+      });
+      if (!force && !crossed && state.lastSuccess && now - state.lastSuccess < CHATGPT_SUBSCRIPTION_REFRESH_MS) return;
+      const flight = this.query(key2, state, this.epoch);
+      state.flight = flight;
+      void flight.finally(() => {
+        if (state.flight === flight) state.flight = void 0;
+      });
+      return flight;
+    }
     state(key2) {
       let state = this.states.get(key2);
       if (!state) {
@@ -1209,7 +1290,13 @@
         return;
       }
       const epoch = this.epoch;
+      if (this.scope) this.states.clear();
       this.scope = scope;
+      clearTimeout(this.subscriptionTimer);
+      this.subscriptionTimer = setTimeout(() => {
+        this.subscriptionTimer = void 0;
+        if (!this.disposed && this.scope === scope) void this.refreshSubscriptions(false);
+      }, 2e3);
       this.snapshot = null;
       this.options.onSnapshot(null);
       this.lastImageRequest = 0;
@@ -1458,12 +1545,19 @@
     }
     return {
       ...value,
+      // Older builds could cache the default personal plan under a team scope.
+      meters: platform2 === "chatgpt" ? value.meters.filter((meter) => meter.rawKind !== "chatgpt.subscription" || meter.workspace) : value.meters,
       cacheAgeMs: Math.max(0, Date.now() - (value.checkedAt ?? value.updatedAt))
     };
   }
   function setCachedSnapshot(snapshot) {
     if (snapshot.platform === "chatgpt" && !snapshot.scopeKey) return Promise.resolve();
     const { cacheAgeMs: _cacheAgeMs, ...persisted } = snapshot;
+    if (snapshot.platform === "chatgpt") {
+      persisted.meters = snapshot.meters.filter(
+        (meter) => meter.rawKind !== "chatgpt.subscription" || meter.key === "chatgpt:subscription"
+      ).map((meter) => meter.workspace ? { ...meter, workspace: { kind: meter.workspace.kind, plan: meter.workspace.plan } } : meter);
+    }
     return storageSet$1({ [snapshotKey(snapshot.platform, snapshot.scopeKey)]: persisted });
   }
   function clearCachedSnapshot(platform2) {
@@ -1609,6 +1703,12 @@
     "action.settings": "设置",
     "gpt.alertCount": "{count} 项预警",
     "gpt.title": "GPT 用量",
+    "gpt.spaceCount": "{count} 个空间",
+    "gpt.personal": "个人空间",
+    "gpt.workspace": "工作空间",
+    "gpt.current": "当前空间",
+    "gpt.showAll": "展开全部空间",
+    "gpt.showCurrent": "仅显示当前空间",
     "language.auto": "跟随浏览器",
     "language.en": "English",
     "language.label": "语言",
@@ -1641,6 +1741,12 @@
     "action.settings": "Settings",
     "gpt.alertCount": "{count} alerts",
     "gpt.title": "GPT Usage",
+    "gpt.spaceCount": "{count} workspaces",
+    "gpt.personal": "Personal",
+    "gpt.workspace": "Workspace",
+    "gpt.current": "Current",
+    "gpt.showAll": "Show all workspaces",
+    "gpt.showCurrent": "Show current workspace only",
     "language.auto": "Follow browser",
     "language.en": "English",
     "language.label": "Language",
@@ -1844,7 +1950,7 @@
     ].join("-") + ` ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(
       date.getSeconds()
     )}`;
-    const verb = meter.requestKind === "renews" ? language === "zh-CN" ? "续订" : "Renews" : language === "zh-CN" ? "到期" : "Expires";
+    const verb = meter.requestKind === "renews" ? language === "zh-CN" ? "续费" : "Renews" : language === "zh-CN" ? "到期" : "Expires";
     return `${verb} ${exact}`;
   }
   function formatMeterValueLocalized(language, meter) {
@@ -1891,6 +1997,7 @@
     return t(language, "meter.unknown");
   }
   function formatSubscriptionRemainingLocalized(language, meter, now = Date.now()) {
+    if (meter.workspace?.plan === "Free") return language === "zh-CN" ? "免费版" : "Free";
     const resetMs = resolveResetMs(meter, now);
     if (resetMs === null) {
       return t(language, "meter.unknown");
@@ -1900,27 +2007,37 @@
     const hours = Math.floor(seconds % 86400 / 3600);
     const minutes = Math.floor(seconds % 3600 / 60);
     const remainingSeconds = seconds % 60;
+    const renews = meter.requestKind === "renews";
+    if (meter.workspace && resetMs <= now) {
+      if (renews) return language === "zh-CN" ? "待确认续费" : "Renewal pending";
+      return language === "zh-CN" ? "已到期" : "Expired";
+    }
     if (language === "zh-CN") {
+      const prefix = meter.workspace ? renews ? "距续费" : "距到期" : "剩余";
       if (days > 0) {
-        return `剩余 ${days}天 ${hours}小时 ${minutes}分钟 ${remainingSeconds}秒`;
+        return `${prefix} ${days}天 ${hours}小时 ${minutes}分钟 ${remainingSeconds}秒`;
       }
       if (hours > 0) {
-        return `剩余 ${hours}小时 ${minutes}分钟 ${remainingSeconds}秒`;
+        return `${prefix} ${hours}小时 ${minutes}分钟 ${remainingSeconds}秒`;
       }
-      return minutes > 0 ? `剩余 ${minutes}分钟 ${remainingSeconds}秒` : `剩余 ${remainingSeconds}秒`;
+      return minutes > 0 ? `${prefix} ${minutes}分钟 ${remainingSeconds}秒` : `${prefix} ${remainingSeconds}秒`;
     }
-    if (days > 0) {
-      return `${days}d ${hours}h ${minutes}m ${remainingSeconds}s left`;
-    }
-    if (hours > 0) {
-      return `${hours}h ${minutes}m ${remainingSeconds}s left`;
-    }
-    return minutes > 0 ? `${minutes}m ${remainingSeconds}s left` : `${remainingSeconds}s left`;
+    const duration = [
+      days > 0 && `${days}d`,
+      seconds >= 3600 && `${hours}h`,
+      seconds >= 60 && `${minutes}m`,
+      `${remainingSeconds}s`
+    ].filter(Boolean).join(" ");
+    if (!meter.workspace) return `${duration} left`;
+    return renews ? `Renews in ${duration}` : `Expires in ${duration}`;
   }
   function pad2(value) {
     return String(value).padStart(2, "0");
   }
   function formatMeterLabelLocalized(language, meter) {
+    if (meter.workspace?.plan) {
+      return meter.workspace.plan === "Free" ? "ChatGPT" : `ChatGPT ${meter.workspace.plan}`;
+    }
     if (language === "en") {
       return meter.label;
     }
@@ -3367,6 +3484,28 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
 .meter-top-detail { flex-direction: column; gap: 4px; }
 .meter-top-detail .meter-value { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .meter-bottom { flex-wrap: wrap; gap: 5px 8px; font-size: 12px; }
+.subscription-toggle {
+  width: 100%; border: 0; border-radius: 5px; background: transparent; cursor: pointer;
+  padding: 2px 3px 6px 0; text-align: left;
+}
+.subscription-toggle:hover { background: rgba(143, 168, 196, .12); }
+.subscription-toggle::after { min-width: 8px; }
+.workspace-count, .workspace-info { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+.workspace-count { order: 1; color: var(--rb-blue); font-weight: 650; }
+.workspace-count::after {
+  content: ""; width: 6px; height: 6px; margin: 0 3px 3px 0;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+.subscription-toggle[aria-expanded="true"] .workspace-count::after { transform: rotate(225deg); margin-bottom: -3px; }
+.workspace-info { margin-bottom: 4px; color: var(--rb-ink-soft); }
+.workspace-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-current {
+  flex: none; color: var(--rb-blue); font-size: 11px; font-weight: 650; padding: 1px 6px;
+  border-radius: 10px; background: rgba(143, 168, 196, .18);
+}
+.subscription-row .meter-top { flex-wrap: wrap; gap: 3px 6px; }
+.subscription-row .meter-value { max-width: 100%; white-space: normal; text-align: left; }
+.subscription-row .meter-bottom { font-variant-numeric: tabular-nums; }
 .badge, .meta, .settings-label, .settings-help, .model-meta { font-size: 12px; }
 .settings-popover { max-height: calc(100dvh - 16px); max-width: calc(100% - 16px); overflow-y: auto; width: min(360px, calc(100vw - 16px)); }
 .panel { width: min(314px, calc(100vw - 16px)); }
@@ -3432,6 +3571,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
     chipPosition = { edge: "right", offset: 96 };
     loading = false;
     settingsOpen = false;
+    subscriptionsExpanded = false;
     renderFrame = 0;
     destroyed = false;
     onResize = () => {
@@ -3465,6 +3605,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
       this.host.remove();
     }
     setSnapshot(snapshot) {
+      if (!snapshot || snapshot.scopeKey !== this.snapshot?.scopeKey) this.subscriptionsExpanded = false;
       this.snapshot = snapshot;
       this.render();
     }
@@ -3772,11 +3913,42 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
     renderMeterSection(label, meters, groupKey) {
       const section = el("section", "meter-section");
       section.dataset.nodeKey = `section:${groupKey}`;
-      section.append(cardCorners(), sectionTitle(label, "leaf-small.png"));
-      for (const meter of meters) {
-        section.append(this.renderMeter(meter));
+      const multiple = groupKey === "subscription" && meters.length > 1;
+      section.append(cardCorners(), multiple ? this.subscriptionToggle(label, meters.length) : sectionTitle(label, "leaf-small.png"));
+      for (const [index, meter] of meters.entries()) {
+        if (multiple && index && !this.subscriptionsExpanded) break;
+        const row = this.renderMeter(meter);
+        if (meter.workspace && (multiple || meter.workspace.kind === "workspace")) {
+          const info = el("div", "workspace-info");
+          const name = meter.workspace.kind === "personal" ? this.text("gpt.personal") : meter.workspace.name || this.text("gpt.workspace") + (multiple ? ` ${index + 1}` : "");
+          const title = textEl("span", "workspace-name", name);
+          title.title = name;
+          title.dir = "auto";
+          info.append(title);
+          if (multiple && index === 0) info.append(textEl("span", "workspace-current", this.text("gpt.current")));
+          row.prepend(info);
+        }
+        section.append(row);
       }
       return section;
+    }
+    subscriptionToggle(label, count) {
+      const button = el("button", "meter-section-title subscription-toggle");
+      button.type = "button";
+      button.dataset.nodeKey = "subscription-toggle";
+      button.setAttribute("aria-expanded", String(this.subscriptionsExpanded));
+      button.title = this.text(this.subscriptionsExpanded ? "gpt.showCurrent" : "gpt.showAll");
+      const countLabel = textEl("span", "workspace-count", this.text("gpt.spaceCount", { count }));
+      button.append(
+        decorativeAsset("leaf-small.png", "section-title-icon"),
+        textEl("span", "section-title-text", label),
+        countLabel
+      );
+      button.addEventListener("click", () => {
+        this.subscriptionsExpanded = !this.subscriptionsExpanded;
+        this.render();
+      });
+      return button;
     }
     renderActionButton(text, label, onClick) {
       const button = textEl("button", "icon-button", text);
@@ -3993,6 +4165,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
     renderMeter(meter) {
       const row = el("div", "meter");
       row.dataset.nodeKey = `meter:${meter.key}`;
+      if (meter.workspace) row.classList.add("subscription-row");
       const top = el("div", "meter-top");
       if (meter.rawKind === "muse.topup") top.classList.add("meter-top-detail");
       top.append(
@@ -4039,7 +4212,8 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
       const source = formatSourceLabelLocalized(this.resolvedLanguage, meter.source);
       const uncalibrated = meter.quotaState === "unknown" ? this.resolvedLanguage === "zh-CN" ? "未校准" : "Uncalibrated" : formatConfidenceLabelLocalized(this.resolvedLanguage, meter.confidence);
       const age = meter.observedAt ? formatAgeLocalized(this.resolvedLanguage, meter.observedAt) : "";
-      const stale = (this.platform === "chatgpt" || this.platform === "muse") && meter.observedAt && Date.now() - meter.observedAt > STALE_METER_MS ? this.resolvedLanguage === "zh-CN" ? " · 数据较旧" : " · Stale" : "";
+      const staleAfter = meter.workspace ? CHATGPT_SUBSCRIPTION_REFRESH_MS : STALE_METER_MS;
+      const stale = (this.platform === "chatgpt" || this.platform === "muse") && meter.observedAt && Date.now() - meter.observedAt > staleAfter ? this.resolvedLanguage === "zh-CN" ? " · 数据较旧" : " · Stale" : "";
       return `${source} · ${uncalibrated}${age ? ` · ${age}` : ""}${stale}`;
     }
     renderMeterBottom(meter) {
@@ -5521,6 +5695,8 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
     console.debug(`[ai-usage] ${message}`, details);
   }
   const platform = detectPlatform(window.location);
+  const MUSE_POLL_CHECK_MS = 5e3;
+  const MUSE_NETWORK_BACKOFF_STEPS_MS = [5e3, 15e3, 6e4];
   if (platform && shouldStartOnThisFrame(platform) && !window.__AI_USAGE_FLOATING_MONITOR_CONTENT__) {
     window.__AI_USAGE_FLOATING_MONITOR_CONTENT__ = true;
     void start(platform);
@@ -5590,19 +5766,20 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
         return;
       }
       const now = Date.now();
+      const retryMuseNetworkFailure = platformId === "muse" && currentSnapshot?.errorCode === "NETWORK_ERROR";
       const backoffUntil = await getBackoffUntil(platformId);
       widget.setBackoffUntil(museInitialCheckPending ? 0 : backoffUntil);
       if (backoffUntil > now && !museInitialCheckPending) {
         return;
       }
       const cached2 = platformId === "muse" && !museSessionVerified ? null : await getCachedSnapshot(platformId);
-      if (!options.force && cached2 && now - (cached2.checkedAt ?? cached2.updatedAt) < CACHE_TTL_MS) {
+      if (!options.force && !retryMuseNetworkFailure && cached2 && now - (cached2.checkedAt ?? cached2.updatedAt) < CACHE_TTL_MS) {
         currentSnapshot = cached2;
         widget.setSnapshot(cached2);
         return;
       }
       const lastRefreshAt = await getLastRefreshAt(platformId);
-      if (!museInitialCheckPending && !(platformId === "muse" && options.force) && lastRefreshAt > 0 && now - lastRefreshAt < MIN_REFRESH_INTERVAL_MS) {
+      if (!museInitialCheckPending && !retryMuseNetworkFailure && !(platformId === "muse" && options.force) && lastRefreshAt > 0 && now - lastRefreshAt < MIN_REFRESH_INTERVAL_MS) {
         if (cached2) {
           currentSnapshot = cached2;
           widget.setSnapshot(cached2);
@@ -5719,7 +5896,9 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
     }
     await refreshUsage({ force: false });
     const stopUsagePolling = platformId === "chatgpt" || platformId === "muse" ? startVisibleUsagePolling({
-      intervalMs: platformId === "muse" ? 6e4 : void 0,
+      // Successful Muse readings stay fresh for a minute. Check sooner so
+      // startup/network failures can recover as soon as their backoff ends.
+      intervalMs: platformId === "muse" ? MUSE_POLL_CHECK_MS : void 0,
       isVisible: () => document.visibilityState === "visible",
       onVisibilityChange: (callback) => {
         document.addEventListener("visibilitychange", callback);
@@ -5787,7 +5966,8 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
     }
     const failures = await getFailureCount(platform2);
     const nextFailures = failures + 1;
-    const step = FAILED_BACKOFF_STEPS_MS[Math.min(nextFailures - 1, FAILED_BACKOFF_STEPS_MS.length - 1)];
+    const steps = platform2 === "muse" && snapshot.errorCode === "NETWORK_ERROR" ? MUSE_NETWORK_BACKOFF_STEPS_MS : FAILED_BACKOFF_STEPS_MS;
+    const step = steps[Math.min(nextFailures - 1, steps.length - 1)];
     const backoffUntil = Date.now() + step;
     await setFailureCount(platform2, nextFailures);
     await setBackoffUntil(platform2, backoffUntil);

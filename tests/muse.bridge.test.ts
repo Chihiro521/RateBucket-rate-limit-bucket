@@ -15,8 +15,8 @@ describe("Muse subscription action bridge", () => {
     expect(findMuseSubscriptionAction(`createServerReference("${MUSE_ACTION_ID}",a,b,c,"fetchSubscriptionAction")`)).toBe(MUSE_ACTION_ID);
   });
 
-  it("discovers the action, uses the minimal request, and caches the ID", async () => {
-    script();
+  it.each(["chunks", "immutable/chunks"])("discovers the action under %s and caches the ID", async (directory) => {
+    script(`https://muse.ai/_next/static/${directory}/subscription.js?dpl=test`);
     const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).includes("/_next/")) {
         expect(init?.cache).toBe("force-cache"); return new Response(MUSE_SCRIPT);
@@ -73,12 +73,34 @@ describe("Muse subscription action bridge", () => {
   });
 
   it("waits for chunks added after document_start and ignores other origins", async () => {
-    script("https://example.com/_next/static/chunks/foreign.js");
+    script("https://example.com/_next/static/immutable/chunks/foreign.js");
+    script("https://muse.ai/_next/static/other/ignored.js");
     const fetcher = vi.fn(async (url: RequestInfo | URL) => new Response(String(url).includes("/_next/") ? MUSE_SCRIPT : museRsc()));
     const pending = new MuseSubscriptionBridge(fetcher, document, "https://muse.ai").fetchUsage("1");
-    await Promise.resolve(); script();
+    await Promise.resolve(); script("https://muse.ai/_next/static/immutable/chunks/subscription.js");
     expect(await pending).toMatchObject({ ok: true });
     expect(fetcher.mock.calls.some(([url]) => String(url).includes("example.com"))).toBe(false);
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes("ignored.js"))).toBe(false);
+  });
+
+  it("prioritizes a newly loaded action chunk even when all scan workers are stalled", async () => {
+    vi.useFakeTimers();
+    for (let index = 0; index < 4; index++) script(`https://muse.ai/_next/static/chunks/slow-${index}.js`);
+    const canceled = vi.fn();
+    const fetcher = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).includes("/slow-")) return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => { canceled(); reject(new DOMException("Aborted", "AbortError")); }, { once: true });
+      });
+      return new Response(String(url).includes("/_next/") ? MUSE_SCRIPT : museRsc());
+    });
+    const pending = new MuseSubscriptionBridge(fetcher, document, "https://muse.ai").fetchUsage("1");
+    await vi.advanceTimersByTimeAsync(100);
+    script();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fetcher.mock.calls.some(([url]) => String(url) === "https://muse.ai/")).toBe(true);
+    expect(await pending).toMatchObject({ ok: true });
+    expect(canceled.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("shares discovery and the request across concurrent refreshes", async () => {
@@ -93,6 +115,35 @@ describe("Muse subscription action bridge", () => {
     expect(results.every((result) => result.ok)).toBe(true);
     expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/_next/"))).toHaveLength(4);
     expect(fetcher.mock.calls.filter(([url]) => String(url) === "https://muse.ai/")).toHaveLength(1);
+  });
+
+  it("keeps the discovery deadline when new chunks restart scans and stops observing after timeout", async () => {
+    vi.useFakeTimers(); script();
+    const fetcher = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+    }));
+    const pending = new MuseSubscriptionBridge(fetcher, document, "https://muse.ai").fetchUsage("1");
+    for (let index = 0; index < 3; index++) {
+      await vi.advanceTimersByTimeAsync(3_000);
+      script(`https://muse.ai/_next/static/chunks/later-${index}.js`);
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await pending).toMatchObject({ ok: false, error: { code: "NETWORK_ERROR", message: "识别 Muse 额度接口超时，请刷新页面后重试" } });
+    const calls = fetcher.mock.calls.length;
+    script("https://muse.ai/_next/static/chunks/after-timeout.js");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fetcher).toHaveBeenCalledTimes(calls);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("classifies a failed quota fetch as a retryable network error", async () => {
+    script();
+    const fetcher = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).includes("/_next/")) return new Response(MUSE_SCRIPT);
+      throw new TypeError("Failed to fetch");
+    });
+    expect(await new MuseSubscriptionBridge(fetcher, document, "https://muse.ai").fetchUsage("1"))
+      .toMatchObject({ ok: false, error: { code: "NETWORK_ERROR", message: "Failed to fetch" } });
   });
 
   it("rediscovers a changed reference once after the server rejects the old action", async () => {

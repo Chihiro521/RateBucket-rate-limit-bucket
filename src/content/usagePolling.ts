@@ -70,6 +70,7 @@ function meterValue(meter: UsageMeter): string {
     label: meter.label,
     displayValue: meter.displayValue,
     modelName: meter.modelName,
+    workspace: meter.workspace,
     requestKind: meter.requestKind,
     remaining: meter.remaining,
     total: meter.total,

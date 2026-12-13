@@ -2,6 +2,25 @@ import { describe, expect, it, vi } from "vitest";
 import { ChatGptSession } from "../src/injected/chatgptSession";
 
 describe("page-memory session reuse", () => {
+  it("scopes a headerless startup and notices workspace changes under the same login", async () => {
+    const changed = vi.fn();
+    const user = { id: "user" };
+    let id = "studio";
+    const session = new ChatGptSession(async () => new Response(JSON.stringify({
+      user, account: { id }, accessToken: "synthetic"
+    })), changed);
+    const studio = await session.read();
+    expect(studio.account).toBe("studio");
+    expect(studio.scopeKey).toMatch(/^[a-f0-9]{64}$/);
+    session.observeAccount("studio");
+    expect(changed).not.toHaveBeenCalled();
+    id = "personal";
+    await session.observeSession({ user, account: { id } });
+    expect(changed).toHaveBeenCalledOnce();
+    expect((await session.read()).scopeKey).not.toBe(studio.scopeKey);
+    session.observeAccount("studio");
+    expect((await session.read()).scopeKey).toBe(studio.scopeKey);
+  });
   it("shares concurrent requests and expires after 60 seconds", async () => {
     let now = 1_000;
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ accessToken: "synthetic-token", user: { id: "synthetic-user" } })));

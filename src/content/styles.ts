@@ -1385,6 +1385,28 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
 .meter-top-detail { flex-direction: column; gap: 4px; }
 .meter-top-detail .meter-value { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .meter-bottom { flex-wrap: wrap; gap: 5px 8px; font-size: 12px; }
+.subscription-toggle {
+  width: 100%; border: 0; border-radius: 5px; background: transparent; cursor: pointer;
+  padding: 2px 3px 6px 0; text-align: left;
+}
+.subscription-toggle:hover { background: rgba(143, 168, 196, .12); }
+.subscription-toggle::after { min-width: 8px; }
+.workspace-count, .workspace-info { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+.workspace-count { order: 1; color: var(--rb-blue); font-weight: 650; }
+.workspace-count::after {
+  content: ""; width: 6px; height: 6px; margin: 0 3px 3px 0;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+.subscription-toggle[aria-expanded="true"] .workspace-count::after { transform: rotate(225deg); margin-bottom: -3px; }
+.workspace-info { margin-bottom: 4px; color: var(--rb-ink-soft); }
+.workspace-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-current {
+  flex: none; color: var(--rb-blue); font-size: 11px; font-weight: 650; padding: 1px 6px;
+  border-radius: 10px; background: rgba(143, 168, 196, .18);
+}
+.subscription-row .meter-top { flex-wrap: wrap; gap: 3px 6px; }
+.subscription-row .meter-value { max-width: 100%; white-space: normal; text-align: left; }
+.subscription-row .meter-bottom { font-variant-numeric: tabular-nums; }
 .badge, .meta, .settings-label, .settings-help, .model-meta { font-size: 12px; }
 .settings-popover { max-height: calc(100dvh - 16px); max-width: calc(100% - 16px); overflow-y: auto; width: min(360px, calc(100vw - 16px)); }
 .panel { width: min(314px, calc(100vw - 16px)); }

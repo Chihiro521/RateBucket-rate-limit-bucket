@@ -42,6 +42,8 @@ declare global {
 }
 
 const platform = detectPlatform(window.location);
+const MUSE_POLL_CHECK_MS = 5_000;
+const MUSE_NETWORK_BACKOFF_STEPS_MS = [5_000, 15_000, 60_000] as const;
 
 if (
   platform &&
@@ -121,6 +123,7 @@ async function start(platformId: PlatformId): Promise<void> {
     }
 
     const now = Date.now();
+    const retryMuseNetworkFailure = platformId === "muse" && currentSnapshot?.errorCode === "NETWORK_ERROR";
     const backoffUntil = await getBackoffUntil(platformId);
     widget.setBackoffUntil(museInitialCheckPending ? 0 : backoffUntil);
     if (backoffUntil > now && !museInitialCheckPending) {
@@ -130,6 +133,7 @@ async function start(platformId: PlatformId): Promise<void> {
     const cached = platformId === "muse" && !museSessionVerified ? null : await getCachedSnapshot(platformId);
     if (
       !options.force &&
+      !retryMuseNetworkFailure &&
       cached &&
       now - (cached.checkedAt ?? cached.updatedAt) < CACHE_TTL_MS
     ) {
@@ -139,7 +143,7 @@ async function start(platformId: PlatformId): Promise<void> {
     }
 
     const lastRefreshAt = await getLastRefreshAt(platformId);
-    if (!museInitialCheckPending && !(platformId === "muse" && options.force) && lastRefreshAt > 0 && now - lastRefreshAt < MIN_REFRESH_INTERVAL_MS) {
+    if (!museInitialCheckPending && !retryMuseNetworkFailure && !(platformId === "muse" && options.force) && lastRefreshAt > 0 && now - lastRefreshAt < MIN_REFRESH_INTERVAL_MS) {
       if (cached) {
         currentSnapshot = cached;
         widget.setSnapshot(cached);
@@ -268,7 +272,9 @@ async function start(platformId: PlatformId): Promise<void> {
 
   const stopUsagePolling = platformId === "chatgpt" || platformId === "muse"
     ? startVisibleUsagePolling({
-        intervalMs: platformId === "muse" ? 60_000 : undefined,
+        // Successful Muse readings stay fresh for a minute. Check sooner so
+        // startup/network failures can recover as soon as their backoff ends.
+        intervalMs: platformId === "muse" ? MUSE_POLL_CHECK_MS : undefined,
         isVisible: () => document.visibilityState === "visible",
         onVisibilityChange: (callback) => {
           document.addEventListener("visibilitychange", callback);
@@ -353,9 +359,11 @@ async function updateFailureState(
 
   const failures = await getFailureCount(platform);
   const nextFailures = failures + 1;
+  const steps = platform === "muse" && snapshot.errorCode === "NETWORK_ERROR"
+    ? MUSE_NETWORK_BACKOFF_STEPS_MS : FAILED_BACKOFF_STEPS_MS;
   const step =
-    FAILED_BACKOFF_STEPS_MS[
-      Math.min(nextFailures - 1, FAILED_BACKOFF_STEPS_MS.length - 1)
+    steps[
+      Math.min(nextFailures - 1, steps.length - 1)
     ];
   const backoffUntil = Date.now() + step;
   await setFailureCount(platform, nextFailures);

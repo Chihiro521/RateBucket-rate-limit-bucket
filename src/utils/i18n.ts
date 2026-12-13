@@ -16,6 +16,12 @@ const ZH_TEXT = {
   "action.settings": "设置",
   "gpt.alertCount": "{count} 项预警",
   "gpt.title": "GPT 用量",
+  "gpt.spaceCount": "{count} 个空间",
+  "gpt.personal": "个人空间",
+  "gpt.workspace": "工作空间",
+  "gpt.current": "当前空间",
+  "gpt.showAll": "展开全部空间",
+  "gpt.showCurrent": "仅显示当前空间",
   "language.auto": "跟随浏览器",
   "language.en": "English",
   "language.label": "语言",
@@ -51,6 +57,12 @@ const EN_TEXT: Record<TextKey, string> = {
   "action.settings": "Settings",
   "gpt.alertCount": "{count} alerts",
   "gpt.title": "GPT Usage",
+  "gpt.spaceCount": "{count} workspaces",
+  "gpt.personal": "Personal",
+  "gpt.workspace": "Workspace",
+  "gpt.current": "Current",
+  "gpt.showAll": "Show all workspaces",
+  "gpt.showCurrent": "Show current workspace only",
   "language.auto": "Follow browser",
   "language.en": "English",
   "language.label": "Language",
@@ -310,7 +322,7 @@ export function formatSubscriptionExpiryLocalized(
   const verb =
     meter.requestKind === "renews"
       ? language === "zh-CN"
-        ? "续订"
+        ? "续费"
         : "Renews"
       : language === "zh-CN"
         ? "到期"
@@ -370,6 +382,7 @@ function formatSubscriptionRemainingLocalized(
   meter: UsageMeter,
   now = Date.now()
 ): string {
+  if (meter.workspace?.plan === "Free") return language === "zh-CN" ? "免费版" : "Free";
   const resetMs = resolveResetMs(meter, now);
   if (resetMs === null) {
     return t(language, "meter.unknown");
@@ -379,22 +392,25 @@ function formatSubscriptionRemainingLocalized(
   const hours = Math.floor((seconds % 86_400) / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const remainingSeconds = seconds % 60;
+  const renews = meter.requestKind === "renews";
+  if (meter.workspace && resetMs <= now) {
+    if (renews) return language === "zh-CN" ? "待确认续费" : "Renewal pending";
+    return language === "zh-CN" ? "已到期" : "Expired";
+  }
   if (language === "zh-CN") {
+    const prefix = meter.workspace ? (renews ? "距续费" : "距到期") : "剩余";
     if (days > 0) {
-      return `剩余 ${days}天 ${hours}小时 ${minutes}分钟 ${remainingSeconds}秒`;
+      return `${prefix} ${days}天 ${hours}小时 ${minutes}分钟 ${remainingSeconds}秒`;
     }
     if (hours > 0) {
-      return `剩余 ${hours}小时 ${minutes}分钟 ${remainingSeconds}秒`;
+      return `${prefix} ${hours}小时 ${minutes}分钟 ${remainingSeconds}秒`;
     }
-    return minutes > 0 ? `剩余 ${minutes}分钟 ${remainingSeconds}秒` : `剩余 ${remainingSeconds}秒`;
+    return minutes > 0 ? `${prefix} ${minutes}分钟 ${remainingSeconds}秒` : `${prefix} ${remainingSeconds}秒`;
   }
-  if (days > 0) {
-    return `${days}d ${hours}h ${minutes}m ${remainingSeconds}s left`;
-  }
-  if (hours > 0) {
-    return `${hours}h ${minutes}m ${remainingSeconds}s left`;
-  }
-  return minutes > 0 ? `${minutes}m ${remainingSeconds}s left` : `${remainingSeconds}s left`;
+  const duration = [days > 0 && `${days}d`, seconds >= 3600 && `${hours}h`,
+    seconds >= 60 && `${minutes}m`, `${remainingSeconds}s`].filter(Boolean).join(" ");
+  if (!meter.workspace) return `${duration} left`;
+  return renews ? `Renews in ${duration}` : `Expires in ${duration}`;
 }
 
 function pad2(value: number): string {
@@ -405,6 +421,9 @@ export function formatMeterLabelLocalized(
   language: ResolvedLanguage,
   meter: UsageMeter
 ): string {
+  if (meter.workspace?.plan) {
+    return meter.workspace.plan === "Free" ? "ChatGPT" : `ChatGPT ${meter.workspace.plan}`;
+  }
   if (language === "en") {
     return meter.label;
   }

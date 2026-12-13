@@ -1,6 +1,7 @@
 import type { UsageMeter } from "./types";
 
 export const STALE_METER_MS = 2 * 60_000;
+export const CHATGPT_SUBSCRIPTION_REFRESH_MS = 6 * 60 * 60_000;
 
 // App-sharing sublimits are not additional ordinary ChatGPT plan windows.
 export function isChatPassPath(path: string): boolean {

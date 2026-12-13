@@ -20,6 +20,11 @@ export type ImageGenerationSignal = {
 export type UsageMeter = {
   key: string;
   label: string;
+  workspace?: {
+    kind: "personal" | "workspace";
+    name?: string;
+    plan?: string;
+  };
   displayValue?: string;
   modelName?: string;
   requestKind?: string;

@@ -4,6 +4,7 @@ import type {
   UsageSnapshot,
   UsageSource
 } from "./types";
+import { normalizeChatGptAccountsCheck } from "./chatgptSubscriptions";
 import { isChatPassPath } from "./presentation";
 import {
   asArray,
@@ -16,6 +17,8 @@ import {
   percentFromRatioOrPercent,
   titleFromKey
 } from "../utils/safeJson";
+
+export { normalizeChatGptAccountsCheck };
 
 const FEATURE_LABELS: Record<string, string> = {
   deep_research: "Deep Research",
@@ -417,62 +420,6 @@ function normalizeTasksRateLimit(
     meters.push(direct);
   }
   return meters;
-}
-
-export function normalizeChatGptAccountsCheck(
-  json: unknown,
-  source: UsageSource = "api"
-): UsageMeter[] {
-  const root = asRecord(json);
-  const accounts = root ? getRecord(root, "accounts") : null;
-  if (!accounts) {
-    return [];
-  }
-
-  const account = accountCheckRecord(accounts);
-  const entitlement = account ? getRecord(account, "entitlement") : null;
-  if (!entitlement) {
-    return [];
-  }
-
-  const expiresAt = getString(entitlement, "expires_at");
-  const renewsAt = getString(entitlement, "renews_at");
-  const hasActiveSubscription = asBoolean(entitlement.has_active_subscription);
-  const subscriptionPlan = getString(entitlement, "subscription_plan");
-  const resetAt = expiresAt ?? renewsAt;
-  if (!resetAt && hasActiveSubscription === null && !subscriptionPlan) {
-    return [];
-  }
-
-  return [
-    {
-      key: "chatgpt:subscription",
-      label: "ChatGPT subscription",
-      requestKind: expiresAt ? "expires" : renewsAt ? "renews" : undefined,
-      modelName: subscriptionPlan ?? undefined,
-      resetAt,
-      source,
-      confidence: resetAt ? "high" : "medium",
-      metricKind: "subscription",
-      rawKind: "chatgpt.subscription"
-    }
-  ];
-}
-
-function accountCheckRecord(
-  accounts: Record<string, unknown>
-): Record<string, unknown> | null {
-  const defaultAccount = getRecord(accounts, "default");
-  if (defaultAccount) {
-    return defaultAccount;
-  }
-  for (const value of Object.values(accounts)) {
-    const record = asRecord(value);
-    if (record) {
-      return record;
-    }
-  }
-  return null;
 }
 
 function normalizeCodexUsageRecordTree(

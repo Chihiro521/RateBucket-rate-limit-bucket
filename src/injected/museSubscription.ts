@@ -2,6 +2,10 @@ import { MUSE_ENDPOINT_KEY, parseMuseSubscriptionText } from "../platforms/muse"
 import type { BridgeResponse } from "../platforms/types";
 import { SOURCE } from "../utils/protocol";
 
+// Muse now serves Next.js chunks under static/immutable/chunks. Older tabs
+// may still use static/chunks until they reload.
+const MUSE_CHUNK_PATH = /^\/_next\/static\/(?:immutable\/)?chunks\/.+\.js$/;
+
 export function findMuseSubscriptionAction(script: string): string | null {
   return /createServerReference\s*\)?\s*\(\s*["']([a-f0-9]{40,64})["'][^;]{0,250}?["']fetchSubscriptionAction["']/i.exec(script)?.[1] ?? null;
 }
@@ -73,7 +77,7 @@ export class MuseSubscriptionBridge {
     } catch (error) {
       const timeoutMessage = stage === "discovery" ? "识别 Muse 额度接口超时，请刷新页面后重试"
         : stage === "request" ? "Muse 额度请求超时，请稍后刷新" : "Muse 额度响应读取超时，请稍后刷新";
-      return { ...base, ok: false, error: { code: controller.signal.aborted ? "NETWORK_ERROR" : "UNKNOWN", message: controller.signal.aborted
+      return { ...base, ok: false, error: { code: controller.signal.aborted || error instanceof TypeError ? "NETWORK_ERROR" : "UNKNOWN", message: controller.signal.aborted
         ? timeoutMessage
         : error instanceof Error ? error.message : "Muse 额度查询失败" } };
     } finally {
@@ -83,18 +87,33 @@ export class MuseSubscriptionBridge {
 
   private async discoverAction(signal: AbortSignal): Promise<string> {
     while (!signal.aborted) {
-      const urls = Array.from(new Set(Array.from(this.pageDocument.scripts).map((script) => script.src)))
-        .filter((src) => {
-          try {
-            const url = new URL(src);
-            return url.origin === this.origin && /^\/_next\/static\/chunks\/.*\.js$/.test(url.pathname) && !this.scannedScripts.has(src);
-          } catch { return false; }
-        }).reverse();
+      const urls = this.unscannedScripts();
+      const knownUrls = new Set(urls);
+      const scanController = new AbortController();
+      const abortScan = (): void => scanController.abort();
+      const restartForNewChunks = (): void => {
+        if (this.unscannedScripts().some((url) => !knownUrls.has(url))) abortScan();
+      };
+      // Hydration can append the quota chunk while every worker is still
+      // waiting on earlier scripts. Restart with the new chunks first.
+      const observer = new MutationObserver(restartForNewChunks);
+      observer.observe(this.pageDocument, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+      signal.addEventListener("abort", abortScan, { once: true });
       // Application/action chunks usually follow shared runtime chunks. Keep
       // four workers moving independently so an unrelated slow chunk cannot
       // block the queue or delay a reference another worker already found.
-      const actionId = await this.scanScripts(urls, signal);
-      if (actionId) return actionId;
+      try {
+        if (signal.aborted) abortScan();
+        restartForNewChunks();
+        const actionId = await this.scanScripts(urls, scanController.signal);
+        if (actionId) return actionId;
+      } catch (error) {
+        if (signal.aborted || !scanController.signal.aborted) throw error;
+        continue;
+      } finally {
+        observer.disconnect();
+        signal.removeEventListener("abort", abortScan);
+      }
       // Chunks arrive after document_start and during hydration. Observe new
       // script elements instead of requiring the settings screen to be open.
       await new Promise<void>((resolve, reject) => {
@@ -105,12 +124,22 @@ export class MuseSubscriptionBridge {
         observer.observe(this.pageDocument, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
         signal.addEventListener("abort", abort, { once: true });
         // Catch a chunk appended between reading the script list and observing.
-        if (Array.from(this.pageDocument.scripts).some((script) => !this.scannedScripts.has(script.src) && urls.includes(script.src) === false && script.src.startsWith(`${this.origin}/_next/static/chunks/`))) {
+        if (this.unscannedScripts().some((url) => !knownUrls.has(url))) {
           cleanup(); resolve();
         }
       });
     }
     throw new Error("Muse action discovery timed out");
+  }
+
+  private unscannedScripts(): string[] {
+    return Array.from(new Set(Array.from(this.pageDocument.scripts).map((script) => script.src)))
+      .filter((src) => {
+        try {
+          const url = new URL(src);
+          return url.origin === this.origin && MUSE_CHUNK_PATH.test(url.pathname) && !this.scannedScripts.has(src);
+        } catch { return false; }
+      }).reverse();
   }
 
   private scanScripts(urls: string[], signal: AbortSignal): Promise<string | null> {

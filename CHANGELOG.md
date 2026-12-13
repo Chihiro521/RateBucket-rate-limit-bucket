@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Show the active ChatGPT workspace's plan by default. Expand Subscription to see the other workspaces on the same login, with duplicate aliases removed.
+- Distinguish renewal from expiry, label free plans, and keep cached subscription dates scoped to the active workspace.
+- Recover Muse startup timeouts and network failures automatically with 5-, 15-, then 60-second retry delays, while retaining minute-long freshness for successful readings and pausing polling when hidden.
+- Restart Muse action discovery when new application chunks arrive, so stalled scans of older scripts cannot block a late-loaded quota action.
+- Discover the Muse subscription action in Next.js's new `static/immutable/chunks` directory as well as the previous `static/chunks` directory.
+
 ## v0.1.7
 
 ### Fixed

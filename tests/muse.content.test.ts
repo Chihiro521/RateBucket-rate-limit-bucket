@@ -46,6 +46,52 @@ beforeEach(() => {
 afterEach(() => { window.dispatchEvent(new Event("pagehide")); delete window.__AI_USAGE_FLOATING_MONITOR_CONTENT__; vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("Muse page refresh lifecycle", () => {
+  it("recovers a startup timeout without sending a message, then returns to minute refreshes", async () => {
+    state.fetcher.mockResolvedValueOnce({ ...response(), ok: false, error: { code: "NETWORK_ERROR", message: "识别 Muse 额度接口超时，请刷新页面后重试" } });
+    await import("../src/content/content"); await settle();
+    expect(state.snapshots.at(-1)).toMatchObject({ status: "error", errorCode: "NETWORK_ERROR" });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(state.fetcher).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1); await settle();
+    expect(state.fetcher).toHaveBeenCalledTimes(2);
+    expect(state.snapshots.at(-1)).toMatchObject({ status: "ok", errorCode: undefined });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(state.fetcher).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1); await settle();
+    expect(state.fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it("backs off repeated timeouts and pauses recovery while the page is hidden", async () => {
+    state.fetcher.mockResolvedValue({ ...response(), ok: false, error: { code: "NETWORK_ERROR", message: "Muse 额度请求超时，请稍后刷新" } });
+    await import("../src/content/content"); await settle();
+    await vi.advanceTimersByTimeAsync(5_000); await settle();
+    expect(state.fetcher).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(state.fetcher).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1); await settle();
+    expect(state.fetcher).toHaveBeenCalledTimes(3);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(state.fetcher).toHaveBeenCalledTimes(3);
+    state.fetcher.mockImplementation(async () => response());
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange")); await settle();
+    expect(state.fetcher).toHaveBeenCalledTimes(4);
+    expect(state.snapshots.at(-1)?.status).toBe("ok");
+    expect(state.storage["aiUsage:muse:failureCount"]).toBe(0);
+  });
+
+  it("retries a temporary failure even when the last successful reading is still cached", async () => {
+    await import("../src/content/content"); await settle();
+    state.fetcher.mockResolvedValueOnce({ ...response(), ok: false, error: { status: 503, message: "Unavailable" } });
+    state.refresh?.(); await settle();
+    expect(state.fetcher).toHaveBeenCalledTimes(2);
+    expect(state.snapshots.at(-1)).toMatchObject({ status: "partial", errorCode: "NETWORK_ERROR" });
+    await vi.advanceTimersByTimeAsync(5_000); await settle();
+    expect(state.fetcher).toHaveBeenCalledTimes(3);
+    expect(state.snapshots.at(-1)).toMatchObject({ status: "ok", errorCode: undefined });
+  });
+
   it("checks the current login before displaying old cache, then polls while visible", async () => {
     state.storage["aiUsage:muse:snapshot"] = { platform: "muse", meters: [{ key: "old-account" }], checkedAt: Date.now(), updatedAt: Date.now(), status: "ok" };
     state.storage["aiUsage:muse:lastRefreshAt"] = Date.now();

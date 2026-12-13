@@ -18,7 +18,10 @@ import {
   type TextKey
 } from "../utils/i18n";
 import { reconcileChildren } from "./reconcileDom";
-import { hasMeaningfulValue, isAlertMeter, isChatPassPath, meterProgress, chatGptPrimaryMeter, STALE_METER_MS } from "../platforms/presentation";
+import {
+  hasMeaningfulValue, isAlertMeter, isChatPassPath, meterProgress, chatGptPrimaryMeter,
+  CHATGPT_SUBSCRIPTION_REFRESH_MS, STALE_METER_MS
+} from "../platforms/presentation";
 import { WIDGET_CSS } from "./styles";
 import { expireImageLimit, shouldRetainMeter } from "../platforms/merge";
 
@@ -71,6 +74,7 @@ export class UsageWidget {
   private chipPosition = { edge: "right" as ChipEdge, offset: 96 };
   private loading = false;
   private settingsOpen = false;
+  private subscriptionsExpanded = false;
   private renderFrame = 0;
   private destroyed = false;
   private readonly onResize = (): void => {
@@ -131,6 +135,7 @@ export class UsageWidget {
   }
 
   setSnapshot(snapshot: UsageSnapshot | null): void {
+    if (!snapshot || snapshot.scopeKey !== this.snapshot?.scopeKey) this.subscriptionsExpanded = false;
     this.snapshot = snapshot;
     this.render();
   }
@@ -462,11 +467,41 @@ export class UsageWidget {
   private renderMeterSection(label: string, meters: UsageMeter[], groupKey: string): HTMLElement {
     const section = el("section", "meter-section");
     section.dataset.nodeKey = `section:${groupKey}`;
-    section.append(cardCorners(), sectionTitle(label, "leaf-small.png"));
-    for (const meter of meters) {
-      section.append(this.renderMeter(meter));
+    const multiple = groupKey === "subscription" && meters.length > 1;
+    section.append(cardCorners(), multiple ? this.subscriptionToggle(label, meters.length) : sectionTitle(label, "leaf-small.png"));
+    for (const [index, meter] of meters.entries()) {
+      if (multiple && index && !this.subscriptionsExpanded) break;
+      const row = this.renderMeter(meter);
+      if (meter.workspace && (multiple || meter.workspace.kind === "workspace")) {
+        const info = el("div", "workspace-info");
+        const name = meter.workspace.kind === "personal" ? this.text("gpt.personal")
+          : meter.workspace.name || this.text("gpt.workspace") + (multiple ? ` ${index + 1}` : "");
+        const title = textEl("span", "workspace-name", name);
+        title.title = name;
+        title.dir = "auto";
+        info.append(title);
+        if (multiple && index === 0) info.append(textEl("span", "workspace-current", this.text("gpt.current")));
+        row.prepend(info);
+      }
+      section.append(row);
     }
     return section;
+  }
+
+  private subscriptionToggle(label: string, count: number): HTMLButtonElement {
+    const button = el("button", "meter-section-title subscription-toggle");
+    button.type = "button";
+    button.dataset.nodeKey = "subscription-toggle";
+    button.setAttribute("aria-expanded", String(this.subscriptionsExpanded));
+    button.title = this.text(this.subscriptionsExpanded ? "gpt.showCurrent" : "gpt.showAll");
+    const countLabel = textEl("span", "workspace-count", this.text("gpt.spaceCount", { count }));
+    button.append(decorativeAsset("leaf-small.png", "section-title-icon"),
+      textEl("span", "section-title-text", label), countLabel);
+    button.addEventListener("click", () => {
+      this.subscriptionsExpanded = !this.subscriptionsExpanded;
+      this.render();
+    });
+    return button;
   }
 
   private renderActionButton(
@@ -712,6 +747,7 @@ export class UsageWidget {
   private renderMeter(meter: UsageMeter): HTMLElement {
     const row = el("div", "meter");
     row.dataset.nodeKey = `meter:${meter.key}`;
+    if (meter.workspace) row.classList.add("subscription-row");
     const top = el("div", "meter-top");
     if (meter.rawKind === "muse.topup") top.classList.add("meter-top-detail");
     top.append(
@@ -754,7 +790,8 @@ export class UsageWidget {
     const source = formatSourceLabelLocalized(this.resolvedLanguage, meter.source);
     const uncalibrated = meter.quotaState === "unknown" ? (this.resolvedLanguage === "zh-CN" ? "未校准" : "Uncalibrated") : formatConfidenceLabelLocalized(this.resolvedLanguage, meter.confidence);
     const age = meter.observedAt ? formatAgeLocalized(this.resolvedLanguage, meter.observedAt) : "";
-    const stale = (this.platform === "chatgpt" || this.platform === "muse") && meter.observedAt && Date.now() - meter.observedAt > STALE_METER_MS
+    const staleAfter = meter.workspace ? CHATGPT_SUBSCRIPTION_REFRESH_MS : STALE_METER_MS;
+    const stale = (this.platform === "chatgpt" || this.platform === "muse") && meter.observedAt && Date.now() - meter.observedAt > staleAfter
       ? (this.resolvedLanguage === "zh-CN" ? " · 数据较旧" : " · Stale") : "";
     return `${source} · ${uncalibrated}${age ? ` · ${age}` : ""}${stale}`;
   }

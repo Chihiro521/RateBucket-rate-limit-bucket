@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UsageWidget } from "../src/content/widget";
+import { normalizeChatGptAccountsCheck } from "../src/platforms/chatgpt";
 import type { PlatformId, UsageSnapshot } from "../src/platforms/types";
 import { museSnapshotFromResult, parseMuseSubscriptionJson } from "../src/platforms/muse";
 import { MUSE_RESPONSE } from "./museFixture";
@@ -33,6 +34,39 @@ beforeEach(() => {
 afterEach(() => { widgets.forEach((widget) => widget.destroy()); document.documentElement.querySelectorAll("#ai-usage-floating-monitor").forEach((node) => node.remove()); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("existing widget experience", () => {
+  it("expands subscriptions in place, ticks each workspace and collapses on a switch", () => {
+    const { widget, root, refresh } = mount();
+    const end = new Date(Date.now() + 120_000).toISOString();
+    const team = { account: { name: "Studio A", structure: "workspace", plan_type: "team" },
+      entitlement: { renews_at: end }, last_active_subscription: { will_renew: true } };
+    const accounts = { office: team, home: { account: { structure: "personal", plan_type: "plus" },
+      entitlement: { expires_at: new Date(Date.now() + 60_000).toISOString() } } };
+    const reading = (scopeKey: string) => ({ ...snapshot("chatgpt"), scopeKey,
+      meters: normalizeChatGptAccountsCheck({ accounts }, "api", scopeKey) });
+    widget.setSnapshot(reading("office")); flush();
+    const toggle = root.querySelector<HTMLButtonElement>(".subscription-toggle")!;
+    expect(toggle.textContent).toContain("2 个空间");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(root.querySelectorAll(".subscription-row")).toHaveLength(1);
+    expect(root.querySelector(".workspace-name")!.textContent).toBe("Studio A");
+    expect(root.querySelector(".workspace-current")!.textContent).toBe("当前空间");
+    toggle.focus(); toggle.click(); flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(root.querySelectorAll(".subscription-row")).toHaveLength(2);
+    expect(root.querySelectorAll(".workspace-current")).toHaveLength(1);
+    expect(root.activeElement).toBe(toggle);
+    vi.advanceTimersByTime(1000); flush();
+    expect(Array.from(root.querySelectorAll('[data-time="subscription"]'), (node) => node.textContent))
+      .toEqual(["距续费 1分钟 59秒", "距到期 59秒"]);
+    widget.setLanguageMode("en"); flush();
+    expect(toggle.textContent).toContain("2 workspaces");
+    expect(root.textContent).toContain("Personal");
+    widget.setSnapshot(reading("home")); flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(root.querySelector(".subscription-row")!.textContent).toContain("ChatGPT Plus");
+    expect(root.querySelectorAll(".subscription-row")).toHaveLength(1);
+    expect(refresh).not.toHaveBeenCalled();
+  });
   it("shows the daily limit and recovery time in the existing image row and expires it locally", () => {
     const { widget, root } = mount();
     widget.setSnapshot({ ...snapshot("chatgpt"), meters: [snapshot("chatgpt").meters[0], {

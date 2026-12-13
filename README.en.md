@@ -12,7 +12,7 @@ This project is an independent personal-use tool. It is not affiliated with Open
 
 RateBucket can be installed from source, and Chrome Web Store submission/update materials are maintained under `chrome-webstore-archive/`.
 
-The source version is v0.1.7. Download published packages from [GitHub Releases](https://github.com/Chihiro521/RateBucket-rate-limit-bucket/releases). See the [v0.1.7 announcement](docs/releases/v0.1.7.md) and [CHANGELOG.md](CHANGELOG.md) for updates.
+The source version is v0.1.7. See [CHANGELOG.md](CHANGELOG.md) for changes and [GitHub Releases](https://github.com/Chihiro521/RateBucket-rate-limit-bucket/releases) for published packages.
 
 Before each public Chrome Web Store release or update, review the store listing copy, hosted privacy policy, permissions, screenshots, and bundled visual assets so they match the current extension behavior.
 
@@ -35,7 +35,7 @@ Before each public Chrome Web Store release or update, review the store listing 
 | --- | --- | --- |
 | Grok | `https://grok.com/*` | `grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig` gRPC-web credits config |
 | Claude | `https://claude.ai/*` | `/api/organizations`, `/api/organizations/{orgId}/usage` |
-| ChatGPT | `https://chatgpt.com/*` | `/backend-api/conversation/init`, `/backend-api/wham/usage`, `/backend-api/files/library/storage/usage`, observed `/backend-api/accounts/check/...` responses |
+| ChatGPT | `https://chatgpt.com/*` | `/backend-api/conversation/init`, `/backend-api/wham/usage`, `/backend-api/files/library/storage/usage`, `/backend-api/accounts/check/...` |
 | Gemini | `https://gemini.google.com/*` | `jSf9Qc` RPC inside `/_/BardChatUi/data/batchexecute` |
 | Kimi | `https://www.kimi.com/*` | `/apiv2/kimi.gateway.membership.v2.MembershipService/GetSubscription` |
 | Perplexity | `https://perplexity.ai/*`, `https://www.perplexity.ai/*` | `/rest/rate-limit/all` |
@@ -71,9 +71,9 @@ No project-owned backend is used.
 
 Muse shows the weekly plan's used/remaining percentage and reset countdown, plus additional usage with the official token balance text and “Never expires”. Every refresh uses the returned balance, total, and official text; the extra token balance is not fixed, and its internal numeric unit is not converted into tokens. Official plan and balance text follows the Muse page language; widget controls follow RateBucket's language setting.
 
-On first load, RateBucket checks the current login before displaying cached Muse readings. Visible Muse tabs query once per minute, pause polling while hidden, and check freshness when visible again. Manual refresh is also available. Temporary failures keep the previous readings and query time with an explicit notice; authentication failures clear the Muse readings and cache.
+On first load, RateBucket checks the current login before displaying cached Muse readings. Visible Muse tabs check freshness every five seconds and reuse successful readings for a minute. Timeouts and network failures retry after 5, 15, then 60 seconds, without requiring a chat message or page reload. Polling pauses while hidden and resumes when visible again. Manual refresh is also available. Temporary failures keep the previous readings and query time with an explicit notice; authentication failures clear the Muse readings and cache and retain the longer retry backoff.
 
-The page bridge discovers the current `fetchSubscriptionAction` reference from Muse's loaded, same-origin scripts, prioritizing later application chunks and scanning at most four at once using the browser cache. Workers continue independently, and discovery stops immediately and cancels remaining scans when a reference is found, so unrelated slow scripts cannot block it. It caches the reference in page memory and rediscovers it once if the server rejects an outdated action ID. Discovery and the quota request share a ten-second timeout; errors distinguish discovery, request, and response-reading stages. Passive observation matches only the discovered quota action and returns Muse's original response without consuming its stream. Only normalized quota fields are retained.
+The page bridge discovers the current `fetchSubscriptionAction` reference from Muse's loaded, same-origin scripts, prioritizing later application chunks and scanning at most four at once using the browser cache. Workers continue independently; new chunks restart pending scans so late-loaded usage code can be discovered even if all workers are stalled. Discovery stops immediately and cancels remaining scans when a reference is found. It caches the reference in page memory and rediscovers it once if the server rejects an outdated action ID. Discovery and the quota request share a ten-second timeout, including scan restarts; errors distinguish discovery, request, and response-reading stages. Passive observation matches only the discovered quota action and returns Muse's original response without consuming its stream. Only normalized quota fields are retained.
 
 ## Download A GitHub Release
 
@@ -174,7 +174,9 @@ ChatGPT uses conversation/init, wham/usage, and library storage usage. The visib
 
 When a final assistant reply to a current-page request reports a daily image limit, the existing Image Generation row shows “Limit reached” and a local estimated recovery time derived from the reply. Missing times remain unknown. Subsequent uncalibrated readings of 120 cannot override the limit. At the estimated time the row changes to “Recovery unconfirmed”; a later actual image result clears it, while another daily-limit report updates the time. Timed limits last at most 24 hours; those without a time become unconfirmed after 30 minutes. Assistant provenance is labelled and is not a calibrated server quota. This feature only observes current-page requests and related responses; it does not generate images, retry requests or fetch historical chats.
 
-Subscription expiry is retained within the same account scope, independently of the 30-minute quota TTL. Its local countdown updates every second, catches up when the tab becomes visible, and is recalibrated only when a new subscription response arrives.
+Subscription shows the active workspace by default. When you have multiple workspaces, select the heading to see your personal plan and Business workspaces. Switching workspaces collapses the list. The countdown uses the renewal date for renewing plans and the expiry date after cancellation. Free plans have no countdown. Dates use browser local time and countdowns update every second.
+
+RateBucket uses the page's accounts check when available, with a fallback if it misses that response. Manual refresh, passing a subscription date and long sessions also trigger a check. One response covers all workspaces. Only the current workspace's normalized subscription reading is cached, independently of the 30-minute quota TTL. Workspace names stay in memory.
 
 Normalized ChatGPT readings are cached under a hashed user/account scope. Authentication remains in page memory for up to 60 seconds. Old IP-check settings and unscoped ChatGPT caches are removed once on upgrade. The original theme and mascot remain; UI updates preserve scrolling, focus and dragging.
 
@@ -219,7 +221,7 @@ Until then, use the source installation flow above.
 - Perplexity's rate-limit endpoint does not currently provide authoritative weekly caps or reset timestamps.
 - Claude and Grok response shapes may also change.
 - Estimate mode only counts local actions in the current browser and is not authoritative quota data.
-- The extension is not designed for multiple accounts, team plans, enterprise plans, or cross-device sync.
+- ChatGPT subscriptions support multiple workspaces on one login. Usage is limited to the active workspace. RateBucket does not aggregate other accounts or members or sync across devices.
 
 ## License
 

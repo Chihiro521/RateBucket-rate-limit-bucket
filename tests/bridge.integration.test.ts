@@ -33,6 +33,31 @@ afterEach(() => {
 });
 
 describe("main-world bridge integration", () => {
+  it("projects the active session's workspace before forwarding passive and manual subscription checks", async () => {
+    const personal = { account: { account_id: "private-personal", structure: "personal", plan_type: "free" } };
+    const team = { account: { account_id: "private-work", structure: "workspace", plan_type: "team", name: "Studio" },
+      entitlement: { renews_at: "2027-01-09T17:04:28Z" }, last_active_subscription: { will_renew: true } };
+    const payload = { accounts: { default: personal, "private-personal": personal, "private-work": team } };
+    const posted = await installChatGptBridge(vi.fn(async (url) => new Response(JSON.stringify(
+      String(url).endsWith("/api/auth/session")
+        ? { accessToken: "private-token", user: { id: "private-user" }, account: { id: "private-work" } }
+        : payload))));
+    const page = await window.fetch("/backend-api/accounts/check/v4-2023-04-27");
+    expect(await page.json()).toEqual(payload);
+    await vi.waitFor(() => expect(posted.mock.calls.some(([m]) => m.kind === "interceptedUsage")).toBe(true));
+    window.dispatchEvent(new MessageEvent("message", { origin: window.location.origin, source: window,
+      data: { source, direction: "content-to-main", requestId: "manual", platform: "chatgpt", action: "fetchUsage",
+        endpointKey: "chatgpt:accountsCheck" } }));
+    await vi.waitFor(() => expect(posted.mock.calls.some(([m]) => m.requestId === "manual" && m.ok)).toBe(true));
+    const checks = posted.mock.calls.map(([m]) => m).filter((m) => m.endpointKey === "chatgpt:accountsCheck");
+    expect(checks).toHaveLength(2);
+    expect(checks[0].scopeKey).toMatch(/^[a-f0-9]{64}$/);
+    expect(checks[1].scopeKey).toBe(checks[0].scopeKey);
+    for (const message of checks) {
+      expect(message.json.workspaces.map((w: { plan: string }) => w.plan)).toEqual(["team", "free"]);
+      expect(JSON.stringify(message)).not.toContain("private-");
+    }
+  });
   it.each([["image", "headers"], ["image", "body"], ["quota", "body"]])("discards an old %s response when the account changes before its %s arrive", async (kind, phase) => {
     const image = kind === "image", url = image ? "/backend-api/f/conversation" : "/backend-api/wham/usage";
     const body = image ? `data: ${JSON.stringify({ message: { author: { role: "assistant" }, channel: "final", status: "finished_successfully", content: { content_type: "text", parts: ["已达到每日图像生成上限，请等待 19 小时后再试。"] } } })}\n\ndata: [DONE]\n\n`
@@ -154,7 +179,7 @@ describe("main-world bridge integration", () => {
   });
   it("returns Muse's original stream immediately and observes only its identified usage action", async () => {
     (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL("https://muse.ai/");
-    const script = document.createElement("script"); script.type = "application/json"; script.src = "https://muse.ai/_next/static/chunks/usage.js"; document.head.append(script);
+    const script = document.createElement("script"); script.type = "application/json"; script.src = "https://muse.ai/_next/static/immutable/chunks/usage.js"; document.head.append(script);
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const original = new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }));
     const unrelated = new Response("unrelated server action");

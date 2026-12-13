@@ -4,6 +4,7 @@ import type {
   PlatformId
 } from "../platforms/types";
 import { ChatGptSession } from "./chatgptSession";
+import { selectChatGptWorkspaces } from "../platforms/chatgptSubscriptions";
 import { ChatGptImageObserver } from "./chatgptImageObserver";
 import { MuseSubscriptionBridge } from "./museSubscription";
 import { parseMuseSubscriptionText } from "../platforms/muse";
@@ -338,6 +339,7 @@ async function fetchEndpoint(
   const requestedAt = Date.now();
   const context = chatGptContext;
   let scopeKey: string | undefined;
+  let activeAccount: string | undefined;
   const controller = new AbortController();
   if (endpoint.platform === "chatgpt") chatGptControllers.add(controller);
   const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -349,6 +351,7 @@ async function fetchEndpoint(
       headers.Authorization = `Bearer ${session.token}`;
       if (session.account) headers["ChatGPT-Account-ID"] = session.account;
       scopeKey = session.scopeKey;
+      activeAccount = session.account;
     }
 
     const response = await ownedFetch(endpoint.url, {
@@ -427,7 +430,7 @@ async function fetchEndpoint(
       ok: true,
       platform: endpoint.platform,
       endpointKey,
-      json,
+      json: endpointKey === "chatgpt:accountsCheck" ? { workspaces: selectChatGptWorkspaces(json, activeAccount) } : json,
       ...(endpoint.platform === "chatgpt" ? { scopeKey, requestStartedAt: requestedAt, observedAt: Date.now() } : {})
     };
   } catch (error) {
@@ -489,8 +492,14 @@ function installFetchIntercept(): void {
       }
       if (usageRequest?.platform === "chatgpt") {
         if (response.ok) {
-          void response.clone().json().then((json) => {
-            if (context === chatGptContext) postInterceptedUsage({ ...usageRequest, json,
+          void response.clone().json().then(async (json) => {
+            if (context !== chatGptContext) return;
+            if (usageRequest.endpointKey === "chatgpt:accountsCheck") {
+              const session = await chatGptSession.read();
+              if (context !== chatGptContext) return;
+              json = { workspaces: selectChatGptWorkspaces(json, session.account) };
+            }
+            postInterceptedUsage({ ...usageRequest, json,
               scopeKey: scopeKey ?? chatGptSession.scope(), requestStartedAt: requestedAt });
           }).catch(() => undefined);
         }
