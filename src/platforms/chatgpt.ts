@@ -4,7 +4,7 @@ import type {
   UsageSnapshot,
   UsageSource
 } from "./types";
-import { normalizeChatGptAccountsCheck } from "./chatgptSubscriptions";
+import { chatGptPlanName, normalizeChatGptAccountsCheck } from "./chatgptSubscriptions";
 import { isChatPassPath } from "./presentation";
 import {
   asArray,
@@ -56,24 +56,23 @@ export function normalizeChatGptConversationInit(
     }
     const featureName = getString(record, "feature_name") ?? "unknown_feature";
     const remaining = getNumber(record, "remaining");
-    const imageQuotaExhausted = featureName === "image_gen" && remaining !== null && remaining <= 0;
+    // A positive image_gen counter is not a number of images left in the shared allowance.
+    const isImage = featureName === "image_gen";
+    if (isImage && remaining !== 0) continue;
     const resetAfter = resetAfterValue(record.reset_after);
     const resetAt = resetAfter.resetAt ?? resetValueFromRecord(record);
+    const hasReset = resetAt !== null || resetAfter.resetAfterSeconds !== null;
     meters.push({
       key: `limits_progress:${featureName}`,
       label: FEATURE_LABELS[featureName] ?? titleFromKey(featureName),
-      remaining: imageQuotaExhausted ? 0 : remaining,
+      remaining,
       resetAt,
       resetAfterSeconds: resetAfter.resetAfterSeconds,
       source,
       metricKind: "quota",
       unit: "count",
-      quotaState: imageQuotaExhausted ? "blocked" : featureName === "image_gen" ? "unknown" : undefined,
-      confidence: imageQuotaExhausted ? "high" : featureName === "image_gen" ? "low" :
-        remaining !== null &&
-        (resetAt !== null || resetAfter.resetAfterSeconds !== null)
-          ? "high"
-          : "medium",
+      quotaState: isImage ? "blocked" : undefined,
+      confidence: isImage || (remaining !== null && hasReset) ? "high" : "medium",
       rawKind: "limits_progress"
     });
   }
@@ -82,7 +81,16 @@ export function normalizeChatGptConversationInit(
   const blocked = normalizeBlockedFeatures(root, source);
   for (const meter of blocked.meters) {
     const index = meters.findIndex((item) => item.key === meter.key);
-    if (index >= 0) meters[index] = meter; else meters.push(meter);
+    if (index < 0) {
+      meters.push(meter);
+      continue;
+    }
+    const progress = meters[index];
+    if (progress.quotaState === "blocked" && meter.resetAt == null && meter.resetAfterSeconds == null) {
+      meter.resetAt = progress.resetAt;
+      meter.resetAfterSeconds = progress.resetAfterSeconds;
+    }
+    meters[index] = meter;
   }
 
   return { meters, defaultModelSlug, blockedFeatures: blocked.names };
@@ -123,11 +131,11 @@ function normalizeBlockedFeatures(
     meters.push({
       key: `limits_progress:${featureName}`,
       label: FEATURE_LABELS[featureName] ?? titleFromKey(featureName),
-      remaining: getNumber(record, "remaining"),
+      remaining: featureName === "image_gen" ? null : getNumber(record, "remaining"),
       metricKind: "quota",
       unit: "count",
       quotaState: "blocked",
-      total: rawTotal !== null && rawTotal > 0 ? rawTotal : null,
+      total: featureName !== "image_gen" && rawTotal !== null && rawTotal > 0 ? rawTotal : null,
       resetAt,
       resetAfterSeconds: resetAfter.resetAfterSeconds,
       source,
@@ -137,6 +145,24 @@ function normalizeBlockedFeatures(
   }
 
   return { meters, names };
+}
+
+export function hasChatGptFeatureList(json: unknown): boolean {
+  const root = asRecord(json);
+  return Array.isArray(root?.limits_progress) || Array.isArray(root?.blocked_features);
+}
+
+function windowDuration(record: Record<string, unknown>): number | null {
+  return numberFromKeys(record, [
+    "limit_window_seconds", "limitWindowSeconds", "window_seconds", "windowSeconds",
+    "window_size_seconds", "windowSizeSeconds"
+  ]);
+}
+
+function relativeReset(record: Record<string, unknown>, resetAt: string | number | null): number | null {
+  if (resetAt !== null) return null;
+  const seconds = numberFromKeys(record, ["reset_after_seconds", "resetAfterSeconds", "reset_after", "resetAfter"]);
+  return seconds !== null && seconds >= 0 ? seconds : null;
 }
 
 function normalizeWindowMeter(args: {
@@ -177,19 +203,14 @@ function normalizeWindowMeter(args: {
   const usedPercent = rawUsedPercent ??
     (remainingPercent !== null ? explicitPercent(100 - remainingPercent) : null);
   const resetValue = resetValueFromRecord(args.record);
-  const windowSeconds = numberFromKeys(args.record, [
-    "limit_window_seconds",
-    "limitWindowSeconds",
-    "window_seconds",
-    "windowSeconds",
-    "window_size_seconds",
-    "windowSizeSeconds"
-  ]);
+  const resetAfterSeconds = relativeReset(args.record, resetValue);
+  const windowSeconds = windowDuration(args.record);
 
   if (
     usedPercent === null &&
     remainingPercent === null &&
     resetValue === null &&
+    resetAfterSeconds === null &&
     windowSeconds === null
   ) {
     return null;
@@ -201,9 +222,10 @@ function normalizeWindowMeter(args: {
     usedPercent,
     remainingPercent,
     resetAt: resetValue,
+    resetAfterSeconds,
     windowSeconds,
     source: args.source,
-    confidence: usedPercent !== null && resetValue !== null ? "high" : "medium",
+    confidence: usedPercent !== null && (resetValue !== null || resetAfterSeconds !== null) ? "high" : "medium",
     metricKind: "quota",
     unit: "percent",
     rawKind: args.rawKind
@@ -221,33 +243,19 @@ export function normalizeChatGptWhamUsage(
   const meters: UsageMeter[] = [];
   const rateLimit = getRecord(root, "rate_limit");
   if (rateLimit) {
-    const primary = getRecord(rateLimit, "primary_window");
-    if (primary) {
+    const chatGptPlan = chatGptPlanName(getString(root, "plan_type"));
+    for (const slot of ["primary_window", "secondary_window"] as const) {
+      const record = getRecord(rateLimit, slot);
+      if (!record) continue;
       const meter = normalizeWindowMeter({
-        key: "wham:primary_window",
-        label: codexWindowLabel(primary, "Primary window"),
-        record: primary,
+        key: `wham:${slot}`,
+        label: codexWindowLabel(record, slot === "primary_window" ? "Primary window" : "Secondary window"),
+        record,
         source,
-        rawKind: "rate_limit.primary_window",
+        rawKind: `rate_limit.${slot}`,
         displayAsRemaining: true
       });
-      if (meter) {
-        meters.push(meter);
-      }
-    }
-    const secondary = getRecord(rateLimit, "secondary_window");
-    if (secondary) {
-      const meter = normalizeWindowMeter({
-        key: "wham:secondary_window",
-        label: codexWindowLabel(secondary, "Secondary window"),
-        record: secondary,
-        source,
-        rawKind: "rate_limit.secondary_window",
-        displayAsRemaining: true
-      });
-      if (meter) {
-        meters.push(meter);
-      }
+      if (meter && typeof meter.remainingPercent === "number") meters.push({ ...meter, chatGptPlan });
     }
   }
 
@@ -315,6 +323,7 @@ function normalizeAdditionalWhamUsageWindows(
   })
     .map((candidate) => {
       const additionalLabel = codexAdditionalRateLimitLabel(
+        root,
         candidate.path,
         candidate.record
       );
@@ -607,19 +616,8 @@ function normalizeGenericUsageObject(
   const usedPercent = rawUsedPercent ??
     (remainingPercent !== null ? explicitPercent(100 - remainingPercent) : null);
   const resetAt = resetValueFromRecord(record);
-  const resetAfterSeconds = numberFromKeys(record, [
-    "reset_after",
-    "resetAfter",
-    "reset_after_seconds"
-  ]);
-  const windowSeconds = numberFromKeys(record, [
-    "limit_window_seconds",
-    "limitWindowSeconds",
-    "window_seconds",
-    "windowSeconds",
-    "window_size_seconds",
-    "windowSizeSeconds"
-  ]);
+  const resetAfterSeconds = relativeReset(record, resetAt);
+  const windowSeconds = windowDuration(record);
   const label = options.label ?? usageLabel(record, path);
 
   if (
@@ -670,12 +668,7 @@ function codexWindowLabel(
   record: Record<string, unknown>,
   fallback: string
 ): string {
-  const duration = numberFromKeys(record, [
-    "limit_window_seconds",
-    "limitWindowSeconds",
-    "window_seconds",
-    "windowSeconds"
-  ]);
+  const duration = windowDuration(record);
   if (duration === 18_000) {
     return "5-hour window";
   }
@@ -686,6 +679,7 @@ function codexWindowLabel(
 }
 
 function codexAdditionalRateLimitLabel(
+  root: Record<string, unknown>,
   path: string,
   record: Record<string, unknown>
 ): string | null {
@@ -693,14 +687,18 @@ function codexAdditionalRateLimitLabel(
   if (!normalized.includes("additional_rate_limits")) {
     return null;
   }
-  const name = getString(record, "model_name") ??
+  const index = normalized.match(/^root\.additional_rate_limits\.(\d+)\./)?.[1];
+  const group = index ? asRecord(getArray(root, "additional_rate_limits")[Number(index)]) : null;
+  const name = getString(group ?? record, "limit_name") ??
+    getString(record, "model_name") ??
     getString(record, "model_slug") ??
+    getString(group ?? record, "metered_feature") ??
     "Additional";
   if (normalized.endsWith(".primary_window")) {
-    return `${name} Primary window`;
+    return `${name} ${codexWindowLabel(record, "Primary window")}`;
   }
   if (normalized.endsWith(".secondary_window")) {
-    return `${name} Weekly window`;
+    return `${name} ${codexWindowLabel(record, "Secondary window")}`;
   }
   return `${name} usage limit`;
 }

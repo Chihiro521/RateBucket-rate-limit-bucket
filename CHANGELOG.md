@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.9
+
+- Show ChatGPT and Codex plan usage together. The chip displays both five-hour and weekly percentages when available, or just the weekly percentage on plans with a single weekly limit.
+- Highlight windows with 5% or less remaining and keep small positive balances distinct from zero. Show each window's own reset countdown in the panel.
+- Remove the legacy image count, including cached readings. Keep explicit image-limit notices and recovery estimates until a successful image result clears them.
+- Replace plan windows together when the server changes the set of limits. Keep model-specific limits and extra credits separate.
+
 ## v0.1.8
 
 - Show the active ChatGPT workspace's plan by default. Expand Subscription to see the other workspaces on the same login, with duplicate aliases removed.

@@ -1,4 +1,5 @@
 import type { UsageMeter } from "../platforms/types";
+import { isChatGptPlanWindow } from "../platforms/presentation";
 import { resolveResetMs } from "./time";
 
 export type LanguageMode = "auto" | "zh-CN" | "en";
@@ -16,6 +17,9 @@ const ZH_TEXT = {
   "action.settings": "设置",
   "gpt.alertCount": "{count} 项预警",
   "gpt.title": "GPT 用量",
+  "gpt.left": "剩余",
+  "gpt.sharedUsage": "启用共享后，高级推理、语音、生图和 Codex 共用额度。Instant 文字聊天不扣减。",
+  "gpt.resetIn": "{duration}后重置",
   "gpt.spaceCount": "{count} 个空间",
   "gpt.personal": "个人空间",
   "gpt.workspace": "工作空间",
@@ -57,6 +61,9 @@ const EN_TEXT: Record<TextKey, string> = {
   "action.settings": "Settings",
   "gpt.alertCount": "{count} alerts",
   "gpt.title": "GPT Usage",
+  "gpt.left": "Left",
+  "gpt.sharedUsage": "On shared plans, higher reasoning, voice, images and Codex draw from the same allowance. Instant text chats are excluded.",
+  "gpt.resetIn": "Resets in {duration}",
   "gpt.spaceCount": "{count} workspaces",
   "gpt.personal": "Personal",
   "gpt.workspace": "Workspace",
@@ -93,22 +100,24 @@ const TEXT: Record<ResolvedLanguage, Record<TextKey, string>> = {
 
 const GPT_SECTION_LABELS: Record<
   ResolvedLanguage,
-  Record<"subscription" | "input" | "features" | "windows" | "codex" | "other", string>
+  Record<"subscription" | "plan" | "input" | "features" | "windows" | "codex" | "other", string>
 > = {
   "zh-CN": {
     subscription: "订阅",
+    plan: "ChatGPT / Codex 套餐额度",
     input: "输入与附件",
     features: "GPT 功能额度",
-    windows: "用量窗口",
-    codex: "余额 / Codex",
+    windows: "其他用量窗口",
+    codex: "余额与额外限额",
     other: "其他"
   },
   en: {
     subscription: "Subscription",
+    plan: "ChatGPT / Codex allowance",
     input: "Input and attachments",
     features: "GPT feature limits",
-    windows: "Usage windows",
-    codex: "Balance / Codex",
+    windows: "Other usage windows",
+    codex: "Balance and extra limits",
     other: "Other"
   }
 };
@@ -330,6 +339,21 @@ export function formatSubscriptionExpiryLocalized(
   return `${verb} ${exact}`;
 }
 
+function planPercent(remaining: number): string {
+  // Keep a fractional balance distinct from a fully depleted or untouched window.
+  if (remaining > 0 && remaining < 0.1) return "<0.1";
+  if (remaining < 100 && remaining > 99.9) return ">99.9";
+  return String(Math.round(remaining * 10) / 10);
+}
+
+export function formatPlanChipLocalized(language: ResolvedLanguage, meter: UsageMeter): string {
+  const prefix = meter.windowSeconds === 18_000 ? "5h"
+    : meter.windowSeconds === 604_800 ? (language === "zh-CN" ? "周" : "Wk")
+    : meter.key === "wham:primary_window" ? (language === "zh-CN" ? "主" : "1")
+    : (language === "zh-CN" ? "次" : "2");
+  return `${prefix} ${typeof meter.remainingPercent === "number" ? planPercent(meter.remainingPercent) + "%" : "?"}`;
+}
+
 export function formatMeterValueLocalized(
   language: ResolvedLanguage,
   meter: UsageMeter
@@ -339,9 +363,7 @@ export function formatMeterValueLocalized(
     return language === "zh-CN" ? "已达到上限" : "Limit reached";
   }
   if (meter.quotaState === "blocked") return language === "zh-CN" ? "已达上限" : "Limit reached";
-  if (meter.key === "limits_progress:image_gen" && meter.quotaState === "unknown" && typeof meter.remaining === "number") {
-    return `${language === "zh-CN" ? "未校准读数 " : "Uncalibrated: "}${meter.remaining}`;
-  }
+  if (meter.key === "limits_progress:image_gen") return t(language, "meter.unknown");
   if (meter.rawKind === "muse.unlimited") return language === "zh-CN" ? "无限" : "Unlimited";
   if (meter.displayValue?.trim()) return meter.displayValue;
   if (meter.unit === "bytes") {
@@ -354,7 +376,7 @@ export function formatMeterValueLocalized(
   }
   if (typeof meter.remainingPercent === "number") {
     return t(language, "meter.remainingPercent", {
-      percent: Math.round(meter.remainingPercent)
+      percent: isChatGptPlanWindow(meter) ? planPercent(meter.remainingPercent) : Math.round(meter.remainingPercent)
     });
   }
   if (typeof meter.remaining === "number" && typeof meter.total === "number") {
@@ -438,6 +460,8 @@ export function formatMeterLabelLocalized(
     .replace(/\bHigh \/ Thinking \/ Expert\b/g, "高 / 思考 / 专家")
     .replace(/\bCodex usage\b/gi, "Codex 用量")
     .replace(/\bPrimary window\b/gi, "主窗口")
+    .replace(/\bSecondary window\b/gi, "次窗口")
+    .replace(/\b5-hour window\b/gi, "5 小时窗口")
     .replace(/\bWeekly window\b/gi, "每周窗口")
     .replace(/\b5[- ]?hour\b/gi, "5 小时")
     .replace(/\bweekly\b/gi, "每周")
@@ -447,7 +471,7 @@ export function formatMeterLabelLocalized(
 
 export function formatGptSectionLabelLocalized(
   language: ResolvedLanguage,
-  section: "subscription" | "input" | "features" | "windows" | "codex" | "other"
+  section: keyof typeof GPT_SECTION_LABELS.en
 ): string {
   return GPT_SECTION_LABELS[language][section];
 }

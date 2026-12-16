@@ -3,10 +3,12 @@ import type { UsageMeter, UsageSource } from "./types";
 
 const plans: Record<string, string> = {
   free: "Free", go: "Go", plus: "Plus", pro: "Pro", prolite: "Pro Lite",
-  team: "Business", business: "Business", enterprise: "Enterprise", edu: "Edu"
+  promax: "Pro Max", team: "Business", business: "Business",
+  selfservebusinessprolite: "Business", businessstandard: "Business Standard",
+  businesspremium: "Business Premium", enterprise: "Enterprise", edu: "Edu"
 };
 
-function planName(value: string | null): string | undefined {
+export function chatGptPlanName(value: string | null): string | undefined {
   const key = value?.toLowerCase().replace(/[^a-z]/g, "").replace(/^chatgpt/, "").replace(/plan$/, "");
   return key && Object.hasOwn(plans, key) ? plans[key] : undefined;
 }
@@ -77,7 +79,7 @@ export function normalizeChatGptAccountsCheck(
     const row = asRecord(value);
     if (!row) continue;
     const subscription = getString(row, "subscription");
-    const plan = planName(getString(row, "plan")) ?? planName(subscription);
+    const plan = chatGptPlanName(getString(row, "plan")) ?? chatGptPlanName(subscription);
     const free = plan === "Free";
     const expires = dateField(row, "expires");
     const renews = dateField(row, "renews");
@@ -86,7 +88,7 @@ export function normalizeChatGptAccountsCheck(
     const renewal = continuing && (row.willRenew === true || !expires) ? renews : null;
     const resetAt = free ? null : renewal ?? expires ?? cancels;
     if (!resetAt && asBoolean(row.active) === null && !subscription && !plan && !row.structure) continue;
-    const kind = row.structure === "workspace" || (!row.structure && plan === "Business") ? "workspace" : "personal";
+    const kind = row.structure === "workspace" || (!row.structure && plan?.startsWith("Business")) ? "workspace" : "personal";
     meters.push({
       key: index === 0 ? "chatgpt:subscription" : `chatgpt:subscription:${index}`,
       label: "ChatGPT subscription",

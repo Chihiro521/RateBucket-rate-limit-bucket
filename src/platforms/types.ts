@@ -36,6 +36,7 @@ export type UsageMeter = {
   resetAt?: string | number | null;
   resetAfterSeconds?: number | null;
   windowSeconds?: number | null;
+  chatGptPlan?: string;
   source: UsageSource;
   confidence: Confidence;
   metricKind?: "quota" | "balance" | "subscription";

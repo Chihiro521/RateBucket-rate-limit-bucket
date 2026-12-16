@@ -35,10 +35,8 @@ describe("quota correctness", () => {
     expect(expired.quotaState).toBe("unknown");
     expect(expired.remaining).toBeNull();
   });
-  it("keeps image values but labels them uncalibrated without inventing a total", () => {
-    const m = normalizeChatGptConversationInit({ limits_progress: [{ feature_name: "image_gen", remaining: 120 }] }).meters[0];
-    expect(m.remaining).toBe(120); expect(m.confidence).toBe("low"); expect(m.quotaState).toBe("unknown");
-    expect(meterProgress(m)).toBeNull();
+  it.each([120, 4, "3", null, -1])("drops non-authoritative image counts (%s)", (remaining) => {
+    expect(normalizeChatGptConversationInit({ limits_progress: [{ feature_name: "image_gen", remaining }] }).meters).toEqual([]);
   });
   it("marks an explicit zero image quota as exhausted", () => {
     const m = normalizeChatGptConversationInit({ limits_progress: [{ feature_name: "image_gen", remaining: 0 }] }).meters[0];
@@ -48,12 +46,33 @@ describe("quota correctness", () => {
     expect(isAlertMeter(m)).toBe(true);
     expect(formatMeterValueLocalized("zh-CN", m)).toBe("已达到上限");
   });
+  it("preserves a reported recovery time when the same image block is also listed by name", () => {
+    const normalized = normalizeChatGptConversationInit({
+      limits_progress: [{ feature_name: "image_gen", remaining: 0, reset_after: 900 }],
+      blocked_features: ["image_gen"]
+    });
+    expect(normalized.meters).toMatchObject([{ quotaState: "blocked", resetAfterSeconds: 900 }]);
+  });
   it("displays zero optional balances without exhausting the capsule", () => {
     const meters = normalizeChatGptWhamUsage({ rate_limit: { primary_window: { used_percent: 1 } }, credits: { balance: "0" }, rate_limit_reset_credits: { available_count: 0 } });
     expect(meters.filter(isAlertMeter)).toHaveLength(0);
     expect(chatGptPrimaryMeter(meters)?.remainingPercent).toBe(99);
     expect(meters.find((m) => m.key === "wham:resetCredits")?.remaining).toBe(0);
   });
+  it("keeps the exhausted plan window ahead of a full five-hour window and separate limits", () => {
+    const windows = normalizeChatGptWhamUsage({ rate_limit: {
+      primary_window: { used_percent: 0, limit_window_seconds: 18_000 },
+      secondary_window: { used_percent: 100, limit_window_seconds: 604_800 }
+    } });
+    const features = normalizeChatGptConversationInit({ blocked_features: ["image_gen"] }).meters;
+    expect(chatGptPrimaryMeter([...features, ...windows])).toMatchObject({ key: "wham:secondary_window", remainingPercent: 0 });
+  });
+  it.each([[99.99, "<0.1%"], [0.01, ">99.9%"], [0, "100%"], [100, "0%"]] as const)(
+    "does not round near-empty or near-full plan balances to the boundary (used %s)", (used, text) => {
+      const [window] = normalizeChatGptWhamUsage({ rate_limit: { primary_window: { used_percent: used } } });
+      expect(formatMeterValueLocalized("zh-CN", window)).toBe(`${text} 剩余`);
+    }
+  );
   it("does not turn missing reset counts or capacity fields into zero", () => {
     expect(normalizeChatGptWhamUsage({ rate_limit_reset_credits: { available_count: null } })).toHaveLength(0);
     expect(normalizeChatGptLibraryStorage({ allowed_bytes: 20, used_bytes: null })).toHaveLength(0);

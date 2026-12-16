@@ -40,4 +40,24 @@ describe("retired feature migration and scoped cache", () => {
     expect((await getCachedSnapshot("chatgpt", "a".repeat(64)))?.scopeKey).toBe(value.scopeKey);
     expect(await getCachedSnapshot("chatgpt", "b".repeat(64))).toBeNull();
   });
+  it("discards old image counts on read and write without discarding an explicit block or the weekly balance", async () => {
+    const legacy: UsageSnapshot = { platform: "chatgpt", scopeKey: "a", source: "api", updatedAt: 123, status: "ok", meters: [
+      { key: "limits_progress:image_gen", label: "Image Generation", remaining: 120, quotaState: "unknown", source: "api", confidence: "low" },
+      { key: "wham:primary_window", label: "Weekly window", remainingPercent: 41, source: "api", confidence: "high" }
+    ] };
+    const data: Record<string, unknown> = { "aiUsage:chatgpt:a:snapshot": legacy };
+    vi.stubGlobal("chrome", { runtime: {}, storage: { local: {
+      get: (_key: string, done: (items: typeof data) => void) => done(data),
+      set: (items: typeof data, done: () => void) => { Object.assign(data, items); done(); }
+    } } });
+    expect((await getCachedSnapshot("chatgpt", "a"))?.meters).toEqual([legacy.meters[1]]);
+    await setCachedSnapshot(legacy);
+    expect(JSON.stringify(data)).not.toContain("image_gen");
+    legacy.meters[0] = { ...legacy.meters[0], rawKind: "blocked_features", quotaState: undefined, total: 120 };
+    await setCachedSnapshot(legacy);
+    expect((await getCachedSnapshot("chatgpt", "a"))?.meters[0]).toMatchObject({
+      quotaState: "blocked", remaining: null, total: null
+    });
+    expect(JSON.stringify(data)).not.toContain("120");
+  });
 });

@@ -1,5 +1,5 @@
 import type { UsageMeter, UsageSnapshot } from "./types";
-import { isChatPassPath } from "./presentation";
+import { currentChatGptMeters, isChatGptPlanWindow } from "./presentation";
 import { IMAGE_GENERATION_KEY, clearImageLimit } from "./chatgptImage";
 import { resolveResetMs } from "../utils/time";
 
@@ -42,6 +42,18 @@ export function mergeUsageSnapshots(
   }
 
   const normalizedExisting = withObservedAt(existing, existing.updatedAt);
+  // The server can move the weekly allowance between slots or remove the 5h slot.
+  // Replace the set together, including when an older response arrives last.
+  if (incoming.platform === "chatgpt") {
+    const latestStart = (snapshot: UsageSnapshot) => Math.max(...snapshot.meters
+      .filter(isChatGptPlanWindow).map((meter) => meter.requestStartedAt ?? meter.observedAt ?? 0));
+    const currentStart = latestStart(normalizedExisting);
+    const nextStart = latestStart(normalizedIncoming);
+    if (nextStart !== -Infinity && currentStart !== -Infinity) {
+      const superseded = nextStart < currentStart ? normalizedIncoming : normalizedExisting;
+      superseded.meters = superseded.meters.filter((meter) => !isChatGptPlanWindow(meter));
+    }
+  }
   // An accounts check replaces the entire workspace list, including removals.
   const current = normalizedExisting.meters.find((meter) => meter.key === "chatgpt:subscription");
   const next = normalizedIncoming.meters.find((meter) => meter.key === "chatgpt:subscription");
@@ -54,9 +66,6 @@ export function mergeUsageSnapshots(
   normalizedIncoming.meters = normalizedIncoming.meters.map((meter) => {
     const previous = normalizedExisting.meters.find((item) => item.key === meter.key);
     if (!previous) return meter;
-    // An uncalibrated poll cannot confirm image recovery.
-    if (meter.key === IMAGE_GENERATION_KEY && meter.quotaState === "unknown" &&
-      (previous.quotaState === "blocked" || previous.rawKind === "chatgpt.image_recovery")) return previous;
     if ((meter.requestStartedAt ?? meter.observedAt ?? 0) <
         (previous.requestStartedAt ?? previous.observedAt ?? 0)) return previous;
     if (previous.quotaState === "blocked" && meter.quotaState === "unknown") {
@@ -115,8 +124,7 @@ function withObservedAt(
 ): UsageSnapshot {
   return {
     ...snapshot,
-    meters: snapshot.meters.filter((meter) =>
-      snapshot.platform !== "chatgpt" || !isChatPassPath(meter.key)).map((meter) => ({
+    meters: (snapshot.platform === "chatgpt" ? currentChatGptMeters(snapshot.meters) : snapshot.meters).map((meter) => ({
       ...meter,
       observedAt: meter.observedAt ?? fallbackObservedAt
     }))

@@ -1,7 +1,7 @@
-import { CHATGPT_USAGE_ENDPOINTS, normalizeChatGptEndpoint } from "../platforms/chatgpt";
-import { IMAGE_GENERATION_KEY, clearImageLimit, imageLimitMeter, imageSignal } from "../platforms/chatgptImage";
+import { CHATGPT_USAGE_ENDPOINTS, hasChatGptFeatureList, normalizeChatGptEndpoint } from "../platforms/chatgpt";
+import { IMAGE_GENERATION_KEY, imageLimitMeter, imageSignal } from "../platforms/chatgptImage";
 import { expireImageLimit, mergeUsageSnapshots, shouldRetainMeter } from "../platforms/merge";
-import { CHATGPT_SUBSCRIPTION_REFRESH_MS, hasMeaningfulValue, isChatPassPath } from "../platforms/presentation";
+import { CHATGPT_SUBSCRIPTION_REFRESH_MS, currentChatGptMeters, hasMeaningfulValue } from "../platforms/presentation";
 import type { BridgeResponse, EndpointKey, UsageEndpointFetcher, UsageMeter, UsageSnapshot } from "../platforms/types";
 import { sameUsageValues } from "./usagePolling";
 
@@ -107,21 +107,21 @@ export class ChatGptUsageController {
       const signal = imageSignal(json);
       if (!signal) return;
       const previous = this.snapshot?.meters.find((meter) => meter.key === IMAGE_GENERATION_KEY);
-      const newestRequest = Math.max(this.lastImageRequest, previous?.imageLimit ? previous.requestStartedAt ?? 0 : 0);
+      const newestRequest = Math.max(this.lastImageRequest, previous?.requestStartedAt ?? 0);
       if (requestedAt < newestRequest || (requestedAt === newestRequest && observedAt < this.lastImageObservation)) return;
       this.lastImageRequest = requestedAt;
       this.lastImageObservation = observedAt;
       if (signal.kind === "success" && !previous) return;
-      const meter = signal.kind === "success" ? clearImageLimit(previous!, observedAt) : imageLimitMeter(signal);
       const snapshot = this.snapshot ?? this.empty();
+      const meters = snapshot.meters.filter((item) => item.key !== IMAGE_GENERATION_KEY);
+      if (signal.kind === "daily_limit") meters.push(...this.stamp([imageLimitMeter(signal)], observedAt, requestedAt));
       this.snapshot = { ...snapshot, source: "intercepted", updatedAt: Math.max(snapshot.updatedAt, observedAt),
-        meters: [...snapshot.meters.filter((item) => item.key !== IMAGE_GENERATION_KEY),
-          ...this.stamp([meter], observedAt, requestedAt)] };
-      this.publish();
+        meters };
+      this.publish(signal.kind === "success");
       return;
     }
     const meters = this.stamp(normalizeChatGptEndpoint(key, json, "intercepted"), observedAt, requestedAt);
-    if (!meters.length) return;
+    if (!meters.length && !(key === "chatgpt:conversationInit" && hasChatGptFeatureList(json))) return;
     const state = this.state(key);
     state.lastSuccess = Math.max(state.lastSuccess, observedAt);
     state.retryAt = 0;
@@ -191,7 +191,7 @@ export class ChatGptUsageController {
       if (epoch !== this.epoch || this.disposed || (response.scopeKey && response.scopeKey !== this.scope)) return;
       const observedAt = response.observedAt ?? this.now();
       const meters = this.stamp(normalizeChatGptEndpoint(key, response.json), observedAt, response.requestStartedAt ?? started);
-      if (meters.length) {
+      if (meters.length || (key === "chatgpt:conversationInit" && hasChatGptFeatureList(response.json))) {
         state.lastSuccess = observedAt;
         state.retryAt = 0;
         state.failures = 0;
@@ -209,12 +209,18 @@ export class ChatGptUsageController {
   }
 
   private stamp(meters: UsageMeter[], observedAt: number, requestStartedAt: number): UsageMeter[] {
-    return meters.filter(hasMeaningfulValue).map((meter) => ({ ...meter, observedAt, requestStartedAt,
-      resetAt: meter.resetAfterSeconds !== null && meter.resetAfterSeconds !== undefined
-        ? observedAt + meter.resetAfterSeconds * 1000 : meter.resetAt }));
+    return meters.filter((meter) => hasMeaningfulValue(meter) &&
+      (meter.key !== IMAGE_GENERATION_KEY || requestStartedAt >= this.lastImageRequest))
+      .map((meter) => ({
+        ...meter, observedAt, requestStartedAt,
+        resetAt: meter.resetAt == null && typeof meter.resetAfterSeconds === "number"
+          ? observedAt + meter.resetAfterSeconds * 1000 : meter.resetAt
+      }));
   }
 
   private accept(meters: UsageMeter[], time: number): void {
+    // An empty feature list (including a retired image counter alone) is a valid response.
+    if (!meters.length) { this.publish(); return; }
     const previous = this.snapshot;
     const incoming: UsageSnapshot = { platform: "chatgpt", scopeKey: this.scope, meters,
       source: meters[0]?.source ?? "api", updatedAt: time, status: "ok" };
@@ -228,19 +234,19 @@ export class ChatGptUsageController {
     return { platform: "chatgpt", scopeKey: this.scope, meters: [], source: "unknown", updatedAt: this.now(), status: "unknown" };
   }
 
-  private publish(): void {
+  private publish(clearEmptyCache = false): void {
     if (this.disposed) return;
     if (!this.snapshot) this.snapshot = this.empty();
     const now = this.now();
-    const meters = this.snapshot.meters.map((meter) => expireImageLimit(meter, now, this.snapshot!.updatedAt))
-      .filter((meter) => !isChatPassPath(meter.key) &&
-      shouldRetainMeter(meter, now, this.snapshot!.updatedAt));
+    const meters = currentChatGptMeters(this.snapshot.meters)
+      .map((meter) => expireImageLimit(meter, now, this.snapshot!.updatedAt))
+      .filter((meter) => shouldRetainMeter(meter, now, this.snapshot!.updatedAt));
     const failed = [...this.states.values()].some((state) => state.failures > 0);
     this.snapshot = { ...this.snapshot, meters,
       status: meters.length ? failed || meters.some((meter) => meter.quotaState === "blocked") ? "partial" : "ok" : failed ? "error" : "unknown",
       errorMessage: failed ? meters.length ? "部分查询失败，保留上次数据" : "暂时无法获取额度" : undefined };
     this.options.onSnapshot(this.snapshot);
-    if (this.scope && meters.length) {
+    if (this.scope && (meters.length || clearEmptyCache)) {
       const value = this.snapshot;
       this.writes = this.writes.then(() => this.options.writeCache(value)).catch(() => undefined);
     }

@@ -53,12 +53,16 @@
     plus: "Plus",
     pro: "Pro",
     prolite: "Pro Lite",
+    promax: "Pro Max",
     team: "Business",
     business: "Business",
+    selfservebusinessprolite: "Business",
+    businessstandard: "Business Standard",
+    businesspremium: "Business Premium",
     enterprise: "Enterprise",
     edu: "Edu"
   };
-  function planName(value) {
+  function chatGptPlanName(value) {
     const key2 = value?.toLowerCase().replace(/[^a-z]/g, "").replace(/^chatgpt/, "").replace(/plan$/, "");
     return key2 && Object.hasOwn(plans, key2) ? plans[key2] : void 0;
   }
@@ -113,7 +117,7 @@
       const row = asRecord(value);
       if (!row) continue;
       const subscription = getString(row, "subscription");
-      const plan = planName(getString(row, "plan")) ?? planName(subscription);
+      const plan = chatGptPlanName(getString(row, "plan")) ?? chatGptPlanName(subscription);
       const free = plan === "Free";
       const expires = dateField(row, "expires");
       const renews = dateField(row, "renews");
@@ -122,7 +126,7 @@
       const renewal = continuing && (row.willRenew === true || !expires) ? renews : null;
       const resetAt = free ? null : renewal ?? expires ?? cancels;
       if (!resetAt && asBoolean(row.active) === null && !subscription && !plan && !row.structure) continue;
-      const kind = row.structure === "workspace" || !row.structure && plan === "Business" ? "workspace" : "personal";
+      const kind = row.structure === "workspace" || !row.structure && plan?.startsWith("Business") ? "workspace" : "personal";
       meters.push({
         key: index === 0 ? "chatgpt:subscription" : `chatgpt:subscription:${index}`,
         label: "ChatGPT subscription",
@@ -138,10 +142,68 @@
     }
     return meters[0]?.key === "chatgpt:subscription" ? meters : [];
   }
+  const IMAGE_GENERATION_KEY = "limits_progress:image_gen";
+  function imageSignal(value) {
+    const record = asRecord(value);
+    if (!record) return null;
+    if (record.kind === "success" && record.evidence === "server") return { kind: "success", evidence: "server" };
+    if (record.kind !== "daily_limit" || record.evidence !== "assistant") return null;
+    const seconds = record.cooldownSeconds;
+    return {
+      kind: "daily_limit",
+      evidence: "assistant",
+      ...typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 && seconds <= 86400 ? { cooldownSeconds: Math.ceil(seconds) } : {}
+    };
+  }
+  function imageLimitMeter(signal) {
+    return {
+      key: IMAGE_GENERATION_KEY,
+      label: "Image Generation",
+      imageLimit: true,
+      quotaState: "blocked",
+      source: "intercepted",
+      confidence: "low",
+      metricKind: "quota",
+      unit: "count",
+      resetAfterSeconds: signal.cooldownSeconds,
+      rawKind: "limits_progress"
+    };
+  }
+  function clearImageLimit(meter, observedAt) {
+    return {
+      key: IMAGE_GENERATION_KEY,
+      label: "Image Generation",
+      remaining: null,
+      quotaState: "unknown",
+      source: "unknown",
+      confidence: "low",
+      metricKind: "quota",
+      unit: "count",
+      observedAt,
+      requestStartedAt: meter.requestStartedAt,
+      rawKind: "limits_progress"
+    };
+  }
   const STALE_METER_MS = 2 * 6e4;
   const CHATGPT_SUBSCRIPTION_REFRESH_MS = 6 * 60 * 6e4;
   function isChatPassPath(path) {
     return path.split(/[.:]/).some((part) => part.replaceAll("_", "").toLowerCase().startsWith("chatpass"));
+  }
+  function currentChatGptMeters(meters) {
+    const current = [];
+    for (const meter of meters) {
+      if (isChatPassPath(meter.key)) continue;
+      if (meter.key !== IMAGE_GENERATION_KEY || meter.rawKind === "chatgpt.image_recovery") {
+        current.push(meter);
+      } else if (meter.quotaState === "blocked" || meter.rawKind === "blocked_features") {
+        const remaining = meter.remaining == null || meter.remaining === 0 ? meter.remaining : null;
+        current.push({ ...meter, quotaState: "blocked", remaining, total: null });
+      }
+    }
+    return current;
+  }
+  function isChatGptPlanWindow(meter) {
+    return meter.key === "wham:primary_window" || meter.key === "wham:secondary_window";
   }
   function hasMeaningfulValue(meter) {
     return Boolean(meter.displayValue?.trim()) || meter.quotaState === "blocked" || meter.quotaState === "unknown" || meter.metricKind === "subscription" || meter.rawKind === "chatgpt.subscription" || [meter.remaining, meter.total, meter.used, meter.remainingPercent, meter.usedPercent].some((value) => typeof value === "number" && Number.isFinite(value)) || meter.label === "Credits (unlimited)";
@@ -166,8 +228,9 @@
     return null;
   }
   function chatGptPrimaryMeter(meters) {
-    const quotas = meters.filter((meter) => hasMeaningfulValue(meter) && !isChatPassPath(meter.key) && meter.metricKind !== "balance" && meter.metricKind !== "subscription" && meter.unit !== "bytes" && meter.rawKind !== "credits" && meter.rawKind !== "chatgpt.subscription" && meter.source !== "estimate");
-    return quotas.find((meter) => meter.quotaState === "blocked") ?? quotas.find((meter) => meter.key === "wham:primary_window") ?? quotas.find((meter) => meter.key === "wham:secondary_window") ?? quotas.find((meter) => meter.quotaState !== "unknown") ?? quotas[0];
+    const quotas = currentChatGptMeters(meters).filter((meter) => hasMeaningfulValue(meter) && meter.metricKind !== "balance" && meter.metricKind !== "subscription" && meter.unit !== "bytes" && meter.rawKind !== "credits" && meter.rawKind !== "chatgpt.subscription" && meter.source !== "estimate");
+    const windows = quotas.filter(isChatGptPlanWindow);
+    return windows.sort((a, b) => (a.remainingPercent ?? Infinity) - (b.remainingPercent ?? Infinity))[0] ?? quotas.find((meter) => meter.quotaState === "blocked") ?? quotas.find((meter) => meter.quotaState !== "unknown") ?? quotas[0];
   }
   const FEATURE_LABELS$1 = {
     deep_research: "Deep Research",
@@ -195,20 +258,22 @@
       }
       const featureName = getString(record, "feature_name") ?? "unknown_feature";
       const remaining = getNumber(record, "remaining");
-      const imageQuotaExhausted = featureName === "image_gen" && remaining !== null && remaining <= 0;
+      const isImage = featureName === "image_gen";
+      if (isImage && remaining !== 0) continue;
       const resetAfter = resetAfterValue(record.reset_after);
       const resetAt = resetAfter.resetAt ?? resetValueFromRecord(record);
+      const hasReset = resetAt !== null || resetAfter.resetAfterSeconds !== null;
       meters.push({
         key: `limits_progress:${featureName}`,
         label: FEATURE_LABELS$1[featureName] ?? titleFromKey(featureName),
-        remaining: imageQuotaExhausted ? 0 : remaining,
+        remaining,
         resetAt,
         resetAfterSeconds: resetAfter.resetAfterSeconds,
         source,
         metricKind: "quota",
         unit: "count",
-        quotaState: imageQuotaExhausted ? "blocked" : featureName === "image_gen" ? "unknown" : void 0,
-        confidence: imageQuotaExhausted ? "high" : featureName === "image_gen" ? "low" : remaining !== null && (resetAt !== null || resetAfter.resetAfterSeconds !== null) ? "high" : "medium",
+        quotaState: isImage ? "blocked" : void 0,
+        confidence: isImage || remaining !== null && hasReset ? "high" : "medium",
         rawKind: "limits_progress"
       });
     }
@@ -216,8 +281,16 @@
     const blocked = normalizeBlockedFeatures(root, source);
     for (const meter of blocked.meters) {
       const index = meters.findIndex((item) => item.key === meter.key);
-      if (index >= 0) meters[index] = meter;
-      else meters.push(meter);
+      if (index < 0) {
+        meters.push(meter);
+        continue;
+      }
+      const progress = meters[index];
+      if (progress.quotaState === "blocked" && meter.resetAt == null && meter.resetAfterSeconds == null) {
+        meter.resetAt = progress.resetAt;
+        meter.resetAfterSeconds = progress.resetAfterSeconds;
+      }
+      meters[index] = meter;
     }
     return { meters, defaultModelSlug, blockedFeatures: blocked.names };
   }
@@ -245,11 +318,11 @@
       meters.push({
         key: `limits_progress:${featureName}`,
         label: FEATURE_LABELS$1[featureName] ?? titleFromKey(featureName),
-        remaining: getNumber(record, "remaining"),
+        remaining: featureName === "image_gen" ? null : getNumber(record, "remaining"),
         metricKind: "quota",
         unit: "count",
         quotaState: "blocked",
-        total: rawTotal !== null && rawTotal > 0 ? rawTotal : null,
+        total: featureName !== "image_gen" && rawTotal !== null && rawTotal > 0 ? rawTotal : null,
         resetAt,
         resetAfterSeconds: resetAfter.resetAfterSeconds,
         source,
@@ -258,6 +331,25 @@
       });
     }
     return { meters, names };
+  }
+  function hasChatGptFeatureList(json) {
+    const root = asRecord(json);
+    return Array.isArray(root?.limits_progress) || Array.isArray(root?.blocked_features);
+  }
+  function windowDuration(record) {
+    return numberFromKeys(record, [
+      "limit_window_seconds",
+      "limitWindowSeconds",
+      "window_seconds",
+      "windowSeconds",
+      "window_size_seconds",
+      "windowSizeSeconds"
+    ]);
+  }
+  function relativeReset(record, resetAt) {
+    if (resetAt !== null) return null;
+    const seconds = numberFromKeys(record, ["reset_after_seconds", "resetAfterSeconds", "reset_after", "resetAfter"]);
+    return seconds !== null && seconds >= 0 ? seconds : null;
   }
   function normalizeWindowMeter(args) {
     const explicitRemainingPercent = explicitPercent(
@@ -285,15 +377,9 @@
     const remainingPercent = explicitRemainingPercent ?? (args.displayAsRemaining && rawUsedPercent !== null ? explicitPercent(100 - rawUsedPercent) : null);
     const usedPercent = rawUsedPercent ?? (remainingPercent !== null ? explicitPercent(100 - remainingPercent) : null);
     const resetValue = resetValueFromRecord(args.record);
-    const windowSeconds = numberFromKeys(args.record, [
-      "limit_window_seconds",
-      "limitWindowSeconds",
-      "window_seconds",
-      "windowSeconds",
-      "window_size_seconds",
-      "windowSizeSeconds"
-    ]);
-    if (usedPercent === null && remainingPercent === null && resetValue === null && windowSeconds === null) {
+    const resetAfterSeconds = relativeReset(args.record, resetValue);
+    const windowSeconds = windowDuration(args.record);
+    if (usedPercent === null && remainingPercent === null && resetValue === null && resetAfterSeconds === null && windowSeconds === null) {
       return null;
     }
     return {
@@ -302,9 +388,10 @@
       usedPercent,
       remainingPercent,
       resetAt: resetValue,
+      resetAfterSeconds,
       windowSeconds,
       source: args.source,
-      confidence: usedPercent !== null && resetValue !== null ? "high" : "medium",
+      confidence: usedPercent !== null && (resetValue !== null || resetAfterSeconds !== null) ? "high" : "medium",
       metricKind: "quota",
       unit: "percent",
       rawKind: args.rawKind
@@ -318,33 +405,19 @@
     const meters = [];
     const rateLimit = getRecord(root, "rate_limit");
     if (rateLimit) {
-      const primary = getRecord(rateLimit, "primary_window");
-      if (primary) {
+      const chatGptPlan = chatGptPlanName(getString(root, "plan_type"));
+      for (const slot of ["primary_window", "secondary_window"]) {
+        const record = getRecord(rateLimit, slot);
+        if (!record) continue;
         const meter = normalizeWindowMeter({
-          key: "wham:primary_window",
-          label: codexWindowLabel(primary, "Primary window"),
-          record: primary,
+          key: `wham:${slot}`,
+          label: codexWindowLabel(record, slot === "primary_window" ? "Primary window" : "Secondary window"),
+          record,
           source,
-          rawKind: "rate_limit.primary_window",
+          rawKind: `rate_limit.${slot}`,
           displayAsRemaining: true
         });
-        if (meter) {
-          meters.push(meter);
-        }
-      }
-      const secondary = getRecord(rateLimit, "secondary_window");
-      if (secondary) {
-        const meter = normalizeWindowMeter({
-          key: "wham:secondary_window",
-          label: codexWindowLabel(secondary, "Secondary window"),
-          record: secondary,
-          source,
-          rawKind: "rate_limit.secondary_window",
-          displayAsRemaining: true
-        });
-        if (meter) {
-          meters.push(meter);
-        }
+        if (meter && typeof meter.remainingPercent === "number") meters.push({ ...meter, chatGptPlan });
       }
     }
     const codeReviewRateLimit = getRecord(root, "code_review_rate_limit");
@@ -400,6 +473,7 @@
       includeRecord: (path, record) => !knownPaths.has(path) && isGeneralChatGptUsageLike(path, record)
     }).map((candidate) => {
       const additionalLabel = codexAdditionalRateLimitLabel(
+        root,
         candidate.path,
         candidate.record
       );
@@ -609,19 +683,8 @@
     const remainingPercent = explicitRemainingPercent ?? (options.displayAsRemaining && rawUsedPercent !== null ? explicitPercent(100 - rawUsedPercent) : null);
     const usedPercent = rawUsedPercent ?? (remainingPercent !== null ? explicitPercent(100 - remainingPercent) : null);
     const resetAt = resetValueFromRecord(record);
-    const resetAfterSeconds = numberFromKeys(record, [
-      "reset_after",
-      "resetAfter",
-      "reset_after_seconds"
-    ]);
-    const windowSeconds = numberFromKeys(record, [
-      "limit_window_seconds",
-      "limitWindowSeconds",
-      "window_seconds",
-      "windowSeconds",
-      "window_size_seconds",
-      "windowSizeSeconds"
-    ]);
+    const resetAfterSeconds = relativeReset(record, resetAt);
+    const windowSeconds = windowDuration(record);
     const label = options.label ?? usageLabel(record, path);
     if (remaining === null && total === null && used === null && usedPercent === null && remainingPercent === null && resetAt === null && resetAfterSeconds === null && windowSeconds === null) {
       return null;
@@ -643,12 +706,7 @@
     };
   }
   function codexWindowLabel(record, fallback) {
-    const duration = numberFromKeys(record, [
-      "limit_window_seconds",
-      "limitWindowSeconds",
-      "window_seconds",
-      "windowSeconds"
-    ]);
+    const duration = windowDuration(record);
     if (duration === 18e3) {
       return "5-hour window";
     }
@@ -657,17 +715,19 @@
     }
     return fallback;
   }
-  function codexAdditionalRateLimitLabel(path, record) {
+  function codexAdditionalRateLimitLabel(root, path, record) {
     const normalized = path.toLowerCase();
     if (!normalized.includes("additional_rate_limits")) {
       return null;
     }
-    const name = getString(record, "model_name") ?? getString(record, "model_slug") ?? "Additional";
+    const index = normalized.match(/^root\.additional_rate_limits\.(\d+)\./)?.[1];
+    const group = index ? asRecord(getArray(root, "additional_rate_limits")[Number(index)]) : null;
+    const name = getString(group ?? record, "limit_name") ?? getString(record, "model_name") ?? getString(record, "model_slug") ?? getString(group ?? record, "metered_feature") ?? "Additional";
     if (normalized.endsWith(".primary_window")) {
-      return `${name} Primary window`;
+      return `${name} ${codexWindowLabel(record, "Primary window")}`;
     }
     if (normalized.endsWith(".secondary_window")) {
-      return `${name} Weekly window`;
+      return `${name} ${codexWindowLabel(record, "Secondary window")}`;
     }
     return `${name} usage limit`;
   }
@@ -874,48 +934,6 @@
       return "";
     }
   }
-  const IMAGE_GENERATION_KEY = "limits_progress:image_gen";
-  function imageSignal(value) {
-    const record = asRecord(value);
-    if (!record) return null;
-    if (record.kind === "success" && record.evidence === "server") return { kind: "success", evidence: "server" };
-    if (record.kind !== "daily_limit" || record.evidence !== "assistant") return null;
-    const seconds = record.cooldownSeconds;
-    return {
-      kind: "daily_limit",
-      evidence: "assistant",
-      ...typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 && seconds <= 86400 ? { cooldownSeconds: Math.ceil(seconds) } : {}
-    };
-  }
-  function imageLimitMeter(signal) {
-    return {
-      key: IMAGE_GENERATION_KEY,
-      label: "Image Generation",
-      imageLimit: true,
-      quotaState: "blocked",
-      source: "intercepted",
-      confidence: "low",
-      metricKind: "quota",
-      unit: "count",
-      resetAfterSeconds: signal.cooldownSeconds,
-      rawKind: "limits_progress"
-    };
-  }
-  function clearImageLimit(meter, observedAt) {
-    return {
-      key: IMAGE_GENERATION_KEY,
-      label: "Image Generation",
-      remaining: null,
-      quotaState: "unknown",
-      source: "unknown",
-      confidence: "low",
-      metricKind: "quota",
-      unit: "count",
-      observedAt,
-      requestStartedAt: meter.requestStartedAt,
-      rawKind: "limits_progress"
-    };
-  }
   function resolveResetMs(meter, now = Date.now()) {
     const anchor = meter.observedAt ?? now;
     if (typeof meter.resetAfterSeconds === "number" && !meter.resetAt) {
@@ -979,6 +997,15 @@
       };
     }
     const normalizedExisting = withObservedAt(existing, existing.updatedAt);
+    if (incoming.platform === "chatgpt") {
+      const latestStart = (snapshot) => Math.max(...snapshot.meters.filter(isChatGptPlanWindow).map((meter) => meter.requestStartedAt ?? meter.observedAt ?? 0));
+      const currentStart = latestStart(normalizedExisting);
+      const nextStart = latestStart(normalizedIncoming);
+      if (nextStart !== -Infinity && currentStart !== -Infinity) {
+        const superseded = nextStart < currentStart ? normalizedIncoming : normalizedExisting;
+        superseded.meters = superseded.meters.filter((meter) => !isChatGptPlanWindow(meter));
+      }
+    }
     const current = normalizedExisting.meters.find((meter) => meter.key === "chatgpt:subscription");
     const next = normalizedIncoming.meters.find((meter) => meter.key === "chatgpt:subscription");
     if (current && next) {
@@ -990,7 +1017,6 @@
     normalizedIncoming.meters = normalizedIncoming.meters.map((meter) => {
       const previous = normalizedExisting.meters.find((item) => item.key === meter.key);
       if (!previous) return meter;
-      if (meter.key === IMAGE_GENERATION_KEY && meter.quotaState === "unknown" && (previous.quotaState === "blocked" || previous.rawKind === "chatgpt.image_recovery")) return previous;
       if ((meter.requestStartedAt ?? meter.observedAt ?? 0) < (previous.requestStartedAt ?? previous.observedAt ?? 0)) return previous;
       if (previous.quotaState === "blocked" && meter.quotaState === "unknown") {
         return now - (previous.observedAt ?? 0) <= MERGED_METER_TTL_MS ? previous : { ...meter, remaining: null };
@@ -1040,7 +1066,7 @@
   function withObservedAt(snapshot, fallbackObservedAt) {
     return {
       ...snapshot,
-      meters: snapshot.meters.filter((meter) => snapshot.platform !== "chatgpt" || !isChatPassPath(meter.key)).map((meter) => ({
+      meters: (snapshot.platform === "chatgpt" ? currentChatGptMeters(snapshot.meters) : snapshot.meters).map((meter) => ({
         ...meter,
         observedAt: meter.observedAt ?? fallbackObservedAt
       }))
@@ -1119,6 +1145,7 @@
       resetAt: meter.quotaState === "unknown" ? null : meter.resetAt,
       resetAfterSeconds: meter.quotaState === "unknown" ? null : meter.resetAfterSeconds,
       windowSeconds: meter.windowSeconds,
+      chatGptPlan: meter.chatGptPlan,
       source: meter.source,
       confidence: meter.confidence,
       rawKind: meter.rawKind,
@@ -1228,28 +1255,26 @@
       if (key2 === "chatgpt:imageGeneration") {
         const signal = imageSignal(json);
         if (!signal) return;
-        const previous = this.snapshot?.meters.find((meter2) => meter2.key === IMAGE_GENERATION_KEY);
-        const newestRequest = Math.max(this.lastImageRequest, previous?.imageLimit ? previous.requestStartedAt ?? 0 : 0);
+        const previous = this.snapshot?.meters.find((meter) => meter.key === IMAGE_GENERATION_KEY);
+        const newestRequest = Math.max(this.lastImageRequest, previous?.requestStartedAt ?? 0);
         if (requestedAt < newestRequest || requestedAt === newestRequest && observedAt < this.lastImageObservation) return;
         this.lastImageRequest = requestedAt;
         this.lastImageObservation = observedAt;
         if (signal.kind === "success" && !previous) return;
-        const meter = signal.kind === "success" ? clearImageLimit(previous, observedAt) : imageLimitMeter(signal);
         const snapshot = this.snapshot ?? this.empty();
+        const meters2 = snapshot.meters.filter((item) => item.key !== IMAGE_GENERATION_KEY);
+        if (signal.kind === "daily_limit") meters2.push(...this.stamp([imageLimitMeter(signal)], observedAt, requestedAt));
         this.snapshot = {
           ...snapshot,
           source: "intercepted",
           updatedAt: Math.max(snapshot.updatedAt, observedAt),
-          meters: [
-            ...snapshot.meters.filter((item) => item.key !== IMAGE_GENERATION_KEY),
-            ...this.stamp([meter], observedAt, requestedAt)
-          ]
+          meters: meters2
         };
-        this.publish();
+        this.publish(signal.kind === "success");
         return;
       }
       const meters = this.stamp(normalizeChatGptEndpoint(key2, json, "intercepted"), observedAt, requestedAt);
-      if (!meters.length) return;
+      if (!meters.length && !(key2 === "chatgpt:conversationInit" && hasChatGptFeatureList(json))) return;
       const state = this.state(key2);
       state.lastSuccess = Math.max(state.lastSuccess, observedAt);
       state.retryAt = 0;
@@ -1325,7 +1350,7 @@
         if (epoch !== this.epoch || this.disposed || response.scopeKey && response.scopeKey !== this.scope) return;
         const observedAt = response.observedAt ?? this.now();
         const meters = this.stamp(normalizeChatGptEndpoint(key2, response.json), observedAt, response.requestStartedAt ?? started);
-        if (meters.length) {
+        if (meters.length || key2 === "chatgpt:conversationInit" && hasChatGptFeatureList(response.json)) {
           state.lastSuccess = observedAt;
           state.retryAt = 0;
           state.failures = 0;
@@ -1340,14 +1365,18 @@
       this.publish();
     }
     stamp(meters, observedAt, requestStartedAt) {
-      return meters.filter(hasMeaningfulValue).map((meter) => ({
+      return meters.filter((meter) => hasMeaningfulValue(meter) && (meter.key !== IMAGE_GENERATION_KEY || requestStartedAt >= this.lastImageRequest)).map((meter) => ({
         ...meter,
         observedAt,
         requestStartedAt,
-        resetAt: meter.resetAfterSeconds !== null && meter.resetAfterSeconds !== void 0 ? observedAt + meter.resetAfterSeconds * 1e3 : meter.resetAt
+        resetAt: meter.resetAt == null && typeof meter.resetAfterSeconds === "number" ? observedAt + meter.resetAfterSeconds * 1e3 : meter.resetAt
       }));
     }
     accept(meters, time) {
+      if (!meters.length) {
+        this.publish();
+        return;
+      }
       const previous = this.snapshot;
       const incoming = {
         platform: "chatgpt",
@@ -1365,11 +1394,11 @@
     empty() {
       return { platform: "chatgpt", scopeKey: this.scope, meters: [], source: "unknown", updatedAt: this.now(), status: "unknown" };
     }
-    publish() {
+    publish(clearEmptyCache = false) {
       if (this.disposed) return;
       if (!this.snapshot) this.snapshot = this.empty();
       const now = this.now();
-      const meters = this.snapshot.meters.map((meter) => expireImageLimit(meter, now, this.snapshot.updatedAt)).filter((meter) => !isChatPassPath(meter.key) && shouldRetainMeter(meter, now, this.snapshot.updatedAt));
+      const meters = currentChatGptMeters(this.snapshot.meters).map((meter) => expireImageLimit(meter, now, this.snapshot.updatedAt)).filter((meter) => shouldRetainMeter(meter, now, this.snapshot.updatedAt));
       const failed = [...this.states.values()].some((state) => state.failures > 0);
       this.snapshot = {
         ...this.snapshot,
@@ -1378,7 +1407,7 @@
         errorMessage: failed ? meters.length ? "部分查询失败，保留上次数据" : "暂时无法获取额度" : void 0
       };
       this.options.onSnapshot(this.snapshot);
-      if (this.scope && meters.length) {
+      if (this.scope && (meters.length || clearEmptyCache)) {
         const value = this.snapshot;
         this.writes = this.writes.then(() => this.options.writeCache(value)).catch(() => void 0);
       }
@@ -1546,7 +1575,7 @@
     return {
       ...value,
       // Older builds could cache the default personal plan under a team scope.
-      meters: platform2 === "chatgpt" ? value.meters.filter((meter) => meter.rawKind !== "chatgpt.subscription" || meter.workspace) : value.meters,
+      meters: platform2 === "chatgpt" ? currentChatGptMeters(value.meters).filter((meter) => meter.rawKind !== "chatgpt.subscription" || meter.workspace) : value.meters,
       cacheAgeMs: Math.max(0, Date.now() - (value.checkedAt ?? value.updatedAt))
     };
   }
@@ -1554,7 +1583,7 @@
     if (snapshot.platform === "chatgpt" && !snapshot.scopeKey) return Promise.resolve();
     const { cacheAgeMs: _cacheAgeMs, ...persisted } = snapshot;
     if (snapshot.platform === "chatgpt") {
-      persisted.meters = snapshot.meters.filter(
+      persisted.meters = currentChatGptMeters(snapshot.meters).filter(
         (meter) => meter.rawKind !== "chatgpt.subscription" || meter.key === "chatgpt:subscription"
       ).map((meter) => meter.workspace ? { ...meter, workspace: { kind: meter.workspace.kind, plan: meter.workspace.plan } } : meter);
     }
@@ -1703,6 +1732,9 @@
     "action.settings": "设置",
     "gpt.alertCount": "{count} 项预警",
     "gpt.title": "GPT 用量",
+    "gpt.left": "剩余",
+    "gpt.sharedUsage": "启用共享后，高级推理、语音、生图和 Codex 共用额度。Instant 文字聊天不扣减。",
+    "gpt.resetIn": "{duration}后重置",
     "gpt.spaceCount": "{count} 个空间",
     "gpt.personal": "个人空间",
     "gpt.workspace": "工作空间",
@@ -1741,6 +1773,9 @@
     "action.settings": "Settings",
     "gpt.alertCount": "{count} alerts",
     "gpt.title": "GPT Usage",
+    "gpt.left": "Left",
+    "gpt.sharedUsage": "On shared plans, higher reasoning, voice, images and Codex draw from the same allowance. Instant text chats are excluded.",
+    "gpt.resetIn": "Resets in {duration}",
     "gpt.spaceCount": "{count} workspaces",
     "gpt.personal": "Personal",
     "gpt.workspace": "Workspace",
@@ -1776,18 +1811,20 @@
   const GPT_SECTION_LABELS = {
     "zh-CN": {
       subscription: "订阅",
+      plan: "ChatGPT / Codex 套餐额度",
       input: "输入与附件",
       features: "GPT 功能额度",
-      windows: "用量窗口",
-      codex: "余额 / Codex",
+      windows: "其他用量窗口",
+      codex: "余额与额外限额",
       other: "其他"
     },
     en: {
       subscription: "Subscription",
+      plan: "ChatGPT / Codex allowance",
       input: "Input and attachments",
       features: "GPT feature limits",
-      windows: "Usage windows",
-      codex: "Balance / Codex",
+      windows: "Other usage windows",
+      codex: "Balance and extra limits",
       other: "Other"
     }
   };
@@ -1953,15 +1990,22 @@
     const verb = meter.requestKind === "renews" ? language === "zh-CN" ? "续费" : "Renews" : language === "zh-CN" ? "到期" : "Expires";
     return `${verb} ${exact}`;
   }
+  function planPercent(remaining) {
+    if (remaining > 0 && remaining < 0.1) return "<0.1";
+    if (remaining < 100 && remaining > 99.9) return ">99.9";
+    return String(Math.round(remaining * 10) / 10);
+  }
+  function formatPlanChipLocalized(language, meter) {
+    const prefix = meter.windowSeconds === 18e3 ? "5h" : meter.windowSeconds === 604800 ? language === "zh-CN" ? "周" : "Wk" : meter.key === "wham:primary_window" ? language === "zh-CN" ? "主" : "1" : language === "zh-CN" ? "次" : "2";
+    return `${prefix} ${typeof meter.remainingPercent === "number" ? planPercent(meter.remainingPercent) + "%" : "?"}`;
+  }
   function formatMeterValueLocalized(language, meter) {
     if (meter.rawKind === "chatgpt.image_recovery") return language === "zh-CN" ? "待确认恢复" : "Recovery unconfirmed";
     if (meter.key === "limits_progress:image_gen" && meter.quotaState === "blocked") {
       return language === "zh-CN" ? "已达到上限" : "Limit reached";
     }
     if (meter.quotaState === "blocked") return language === "zh-CN" ? "已达上限" : "Limit reached";
-    if (meter.key === "limits_progress:image_gen" && meter.quotaState === "unknown" && typeof meter.remaining === "number") {
-      return `${language === "zh-CN" ? "未校准读数 " : "Uncalibrated: "}${meter.remaining}`;
-    }
+    if (meter.key === "limits_progress:image_gen") return t(language, "meter.unknown");
     if (meter.rawKind === "muse.unlimited") return language === "zh-CN" ? "无限" : "Unlimited";
     if (meter.displayValue?.trim()) return meter.displayValue;
     if (meter.unit === "bytes") {
@@ -1974,7 +2018,7 @@
     }
     if (typeof meter.remainingPercent === "number") {
       return t(language, "meter.remainingPercent", {
-        percent: Math.round(meter.remainingPercent)
+        percent: isChatGptPlanWindow(meter) ? planPercent(meter.remainingPercent) : Math.round(meter.remainingPercent)
       });
     }
     if (typeof meter.remaining === "number" && typeof meter.total === "number") {
@@ -2045,7 +2089,7 @@
     if (direct) {
       return direct;
     }
-    return meter.label.replace(/\bquery limit\b/gi, "查询额度").replace(/\btoken limit\b/gi, "token 额度").replace(/\bLow \/ Fast \/ Normal\b/g, "低 / 快速 / 普通").replace(/\bHigh \/ Thinking \/ Expert\b/g, "高 / 思考 / 专家").replace(/\bCodex usage\b/gi, "Codex 用量").replace(/\bPrimary window\b/gi, "主窗口").replace(/\bWeekly window\b/gi, "每周窗口").replace(/\b5[- ]?hour\b/gi, "5 小时").replace(/\bweekly\b/gi, "每周").replace(/\busage limit\b/gi, "使用限额").replace(/\brate limit\b/gi, "使用限额");
+    return meter.label.replace(/\bquery limit\b/gi, "查询额度").replace(/\btoken limit\b/gi, "token 额度").replace(/\bLow \/ Fast \/ Normal\b/g, "低 / 快速 / 普通").replace(/\bHigh \/ Thinking \/ Expert\b/g, "高 / 思考 / 专家").replace(/\bCodex usage\b/gi, "Codex 用量").replace(/\bPrimary window\b/gi, "主窗口").replace(/\bSecondary window\b/gi, "次窗口").replace(/\b5-hour window\b/gi, "5 小时窗口").replace(/\bWeekly window\b/gi, "每周窗口").replace(/\b5[- ]?hour\b/gi, "5 小时").replace(/\bweekly\b/gi, "每周").replace(/\busage limit\b/gi, "使用限额").replace(/\brate limit\b/gi, "使用限额");
   }
   function formatGptSectionLabelLocalized(language, section) {
     return GPT_SECTION_LABELS[language][section];
@@ -3509,6 +3553,12 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
 .badge, .meta, .settings-label, .settings-help, .model-meta { font-size: 12px; }
 .settings-popover { max-height: calc(100dvh - 16px); max-width: calc(100% - 16px); overflow-y: auto; width: min(360px, calc(100vw - 16px)); }
 .panel { width: min(314px, calc(100vw - 16px)); }
+.gpt-restore-chip.has-plan { width: max-content; max-width: calc(100vw - 16px); grid-template-columns: 78px 7px max-content; }
+.gpt-restore-chip.has-plan .collapsed-main { grid-template-columns: max-content 1px max-content; }
+.gpt-restore-chip.has-plan .primary { display: grid; gap: 3px; min-width: 48px; padding-left: 0; font-variant-numeric: tabular-nums; }
+.plan-left { display: block; margin-top: 4px; font-weight: 600; }
+.primary .plan-low, .plan-low .meter-value { color: #a34232; }
+.plan-note { margin-top: 2px; color: var(--rb-ink-soft); font-size: 12px; line-height: 1.45; }
 :host([data-platform="muse"]) .collapsed { width: max-content; max-width: calc(100vw - 16px); grid-template-columns: 78px 7px max-content; }
 :host([data-platform="muse"]) .collapsed-main { grid-template-columns: max-content 1px max-content; column-gap: 4px; }
 :host([data-platform="muse"]) .primary { padding-left: 0; }
@@ -3530,6 +3580,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
   };
   const GPT_SECTION_ORDER = [
     "subscription",
+    "plan",
     "input",
     "features",
     "windows",
@@ -3703,7 +3754,25 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
       button.dataset.nodeKey = "chip";
       button.type = "button";
       this.applyChipPosition();
-      button.setAttribute("aria-label", this.text("action.restoreGptPanel"));
+      const meters = this.chatGptMeters();
+      const windows = meters.filter(isChatGptPlanWindow);
+      const value = el("span", "primary");
+      const platform2 = textEl("span", "platform", "GPT");
+      if (windows.length) {
+        button.classList.add("has-plan");
+        platform2.append(textEl("span", "plan-left", this.text("gpt.left")));
+        for (const meter of windows) {
+          value.append(textEl("span", isAlertMeter(meter) ? "plan-low" : "", formatPlanChipLocalized(this.resolvedLanguage, meter)));
+        }
+        button.title = windows.map((meter) => [
+          formatMeterLabelLocalized(this.resolvedLanguage, meter),
+          formatMeterValueLocalized(this.resolvedLanguage, meter)
+        ].join(" ")).join(" · ");
+      } else {
+        const primary = chatGptPrimaryMeter(meters);
+        value.textContent = primary ? formatMeterValueLocalized(this.resolvedLanguage, primary) : "?";
+      }
+      button.setAttribute("aria-label", [this.text("action.restoreGptPanel"), button.title].filter(Boolean).join(" · "));
       this.installChipDrag(button, () => {
         this.hidden = false;
         this.expanded = true;
@@ -3714,10 +3783,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
         decorativeAsset("capsule-mascot.png", "capsule-mascot"),
         decorativeAsset("leaf-emblem.png", "chip-icon"),
         el("span", `status-dot status-${this.snapshot?.status ?? "unknown"}`),
-        node("span", "collapsed-main", [
-          textEl("span", "platform", "GPT"),
-          textEl("span", "primary", this.chatGptPrimaryValue())
-        ])
+        node("span", "collapsed-main", [platform2, value])
       );
       this.schedulePlatformOverflowCheck(button);
       return button;
@@ -3929,6 +3995,12 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
           row.prepend(info);
         }
         section.append(row);
+      }
+      if (groupKey === "plan") {
+        const plan = meters[0]?.chatGptPlan ?? this.snapshot?.meters.find((m) => m.key === "chatgpt:subscription")?.workspace?.plan;
+        if (plan && /^(Plus|Pro|Business)\b/.test(plan)) {
+          section.append(textEl("div", "plan-note", this.text("gpt.sharedUsage")));
+        }
       }
       return section;
     }
@@ -4165,6 +4237,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
     renderMeter(meter) {
       const row = el("div", "meter");
       row.dataset.nodeKey = `meter:${meter.key}`;
+      if (isChatGptPlanWindow(meter) && isAlertMeter(meter)) row.classList.add("plan-low");
       if (meter.workspace) row.classList.add("subscription-row");
       const top = el("div", "meter-top");
       if (meter.rawKind === "muse.topup") top.classList.add("meter-top-detail");
@@ -4210,11 +4283,11 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
         return `${origin}${age2 ? ` · ${age2}` : ""}`;
       }
       const source = formatSourceLabelLocalized(this.resolvedLanguage, meter.source);
-      const uncalibrated = meter.quotaState === "unknown" ? this.resolvedLanguage === "zh-CN" ? "未校准" : "Uncalibrated" : formatConfidenceLabelLocalized(this.resolvedLanguage, meter.confidence);
+      const confidence = formatConfidenceLabelLocalized(this.resolvedLanguage, meter.confidence);
       const age = meter.observedAt ? formatAgeLocalized(this.resolvedLanguage, meter.observedAt) : "";
       const staleAfter = meter.workspace ? CHATGPT_SUBSCRIPTION_REFRESH_MS : STALE_METER_MS;
       const stale = (this.platform === "chatgpt" || this.platform === "muse") && meter.observedAt && Date.now() - meter.observedAt > staleAfter ? this.resolvedLanguage === "zh-CN" ? " · 数据较旧" : " · Stale" : "";
-      return `${source} · ${uncalibrated}${age ? ` · ${age}` : ""}${stale}`;
+      return `${source} · ${confidence}${age ? ` · ${age}` : ""}${stale}`;
     }
     renderMeterBottom(meter) {
       const bottom = el("div", "meter-bottom");
@@ -4240,7 +4313,8 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
       if (meter.rawKind === "chatgpt.subscription") {
         return formatSubscriptionExpiryLocalized(this.resolvedLanguage, meter);
       }
-      return formatResetLocalized(this.resolvedLanguage, meter);
+      const duration = formatResetLocalized(this.resolvedLanguage, meter);
+      return duration && isChatGptPlanWindow(meter) ? this.text("gpt.resetIn", { duration }) : duration;
     }
     formatUsedPercentValue(meter) {
       if (typeof meter.usedPercent === "number") {
@@ -4282,13 +4356,8 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
       return this.chatGptMeters().filter(isAlertMeter).length;
     }
     chatGptMeters() {
-      const meters = [...this.snapshot?.meters ?? []].filter((meter) => hasMeaningfulValue(meter) && !isChatPassPath(meter.key));
+      const meters = currentChatGptMeters(this.snapshot?.meters ?? []).filter(hasMeaningfulValue);
       return meters.sort((a, b) => chatGptMeterPriority(a) - chatGptMeterPriority(b));
-    }
-    chatGptPrimaryValue() {
-      const meters = this.chatGptMeters();
-      const primary = chatGptPrimaryMeter(meters);
-      return primary ? formatMeterValueLocalized(this.resolvedLanguage, primary) : "?";
     }
     backoffRemainingMs() {
       return Math.max(0, this.backoffUntil - Date.now());
@@ -4329,6 +4398,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
     return Math.max(min, Math.min(max, value));
   }
   function chatGptMeterPriority(meter) {
+    if (isChatGptPlanWindow(meter)) return meter.windowSeconds ?? Number.MAX_SAFE_INTEGER;
     const key2 = meter.key.toLowerCase();
     const label = meter.label.toLowerCase();
     if (key2.startsWith("limits_progress:file_upload")) {
@@ -4354,6 +4424,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
   function groupChatGptMeters(meters, language) {
     const groups = {
       subscription: [],
+      plan: [],
       input: [],
       features: [],
       windows: [],
@@ -4370,6 +4441,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
     })).filter((section) => section.meters.length > 0);
   }
   function chatGptMeterSection(meter) {
+    if (isChatGptPlanWindow(meter)) return "plan";
     const key2 = meter.key.toLowerCase();
     const rawKind = meter.rawKind?.toLowerCase() ?? "";
     const label = meter.label.toLowerCase();

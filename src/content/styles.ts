@@ -1410,6 +1410,12 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
 .badge, .meta, .settings-label, .settings-help, .model-meta { font-size: 12px; }
 .settings-popover { max-height: calc(100dvh - 16px); max-width: calc(100% - 16px); overflow-y: auto; width: min(360px, calc(100vw - 16px)); }
 .panel { width: min(314px, calc(100vw - 16px)); }
+.gpt-restore-chip.has-plan { width: max-content; max-width: calc(100vw - 16px); grid-template-columns: 78px 7px max-content; }
+.gpt-restore-chip.has-plan .collapsed-main { grid-template-columns: max-content 1px max-content; }
+.gpt-restore-chip.has-plan .primary { display: grid; gap: 3px; min-width: 48px; padding-left: 0; font-variant-numeric: tabular-nums; }
+.plan-left { display: block; margin-top: 4px; font-weight: 600; }
+.primary .plan-low, .plan-low .meter-value { color: #a34232; }
+.plan-note { margin-top: 2px; color: var(--rb-ink-soft); font-size: 12px; line-height: 1.45; }
 :host([data-platform="muse"]) .collapsed { width: max-content; max-width: calc(100vw - 16px); grid-template-columns: 78px 7px max-content; }
 :host([data-platform="muse"]) .collapsed-main { grid-template-columns: max-content 1px max-content; column-gap: 4px; }
 :host([data-platform="muse"]) .primary { padding-left: 0; }

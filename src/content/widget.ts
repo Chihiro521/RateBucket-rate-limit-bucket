@@ -7,6 +7,7 @@ import {
   formatImageRecoveryLocalized,
   formatMeterLabelLocalized,
   formatMeterValueLocalized,
+  formatPlanChipLocalized,
   formatResetLocalized,
   formatSourceLabelLocalized,
   formatSubscriptionExpiryLocalized,
@@ -19,7 +20,7 @@ import {
 } from "../utils/i18n";
 import { reconcileChildren } from "./reconcileDom";
 import {
-  hasMeaningfulValue, isAlertMeter, isChatPassPath, meterProgress, chatGptPrimaryMeter,
+  hasMeaningfulValue, isAlertMeter, isChatGptPlanWindow, currentChatGptMeters, meterProgress, chatGptPrimaryMeter,
   CHATGPT_SUBSCRIPTION_REFRESH_MS, STALE_METER_MS
 } from "../platforms/presentation";
 import { WIDGET_CSS } from "./styles";
@@ -43,6 +44,7 @@ const PLATFORM_LABEL: Record<PlatformId, string> = {
 
 const GPT_SECTION_ORDER = [
   "subscription",
+  "plan",
   "input",
   "features",
   "windows",
@@ -246,7 +248,25 @@ export class UsageWidget {
     button.dataset.nodeKey = "chip";
     button.type = "button";
     this.applyChipPosition();
-    button.setAttribute("aria-label", this.text("action.restoreGptPanel"));
+    const meters = this.chatGptMeters();
+    const windows = meters.filter(isChatGptPlanWindow);
+    const value = el("span", "primary");
+    const platform = textEl("span", "platform", "GPT");
+    if (windows.length) {
+      button.classList.add("has-plan");
+      platform.append(textEl("span", "plan-left", this.text("gpt.left")));
+      for (const meter of windows) {
+        value.append(textEl("span", isAlertMeter(meter) ? "plan-low" : "", formatPlanChipLocalized(this.resolvedLanguage, meter)));
+      }
+      button.title = windows.map((meter) => [
+        formatMeterLabelLocalized(this.resolvedLanguage, meter),
+        formatMeterValueLocalized(this.resolvedLanguage, meter)
+      ].join(" ")).join(" · ");
+    } else {
+      const primary = chatGptPrimaryMeter(meters);
+      value.textContent = primary ? formatMeterValueLocalized(this.resolvedLanguage, primary) : "?";
+    }
+    button.setAttribute("aria-label", [this.text("action.restoreGptPanel"), button.title].filter(Boolean).join(" · "));
     this.installChipDrag(button, () => {
       this.hidden = false;
       this.expanded = true;
@@ -257,10 +277,7 @@ export class UsageWidget {
       decorativeAsset("capsule-mascot.png", "capsule-mascot"),
       decorativeAsset("leaf-emblem.png", "chip-icon"),
       el("span", `status-dot status-${this.snapshot?.status ?? "unknown"}`),
-      node("span", "collapsed-main", [
-        textEl("span", "platform", "GPT"),
-        textEl("span", "primary", this.chatGptPrimaryValue())
-      ])
+      node("span", "collapsed-main", [platform, value])
     );
     this.schedulePlatformOverflowCheck(button);
     return button;
@@ -484,6 +501,12 @@ export class UsageWidget {
         row.prepend(info);
       }
       section.append(row);
+    }
+    if (groupKey === "plan") {
+      const plan = meters[0]?.chatGptPlan ?? this.snapshot?.meters.find((m) => m.key === "chatgpt:subscription")?.workspace?.plan;
+      if (plan && /^(Plus|Pro|Business)\b/.test(plan)) {
+        section.append(textEl("div", "plan-note", this.text("gpt.sharedUsage")));
+      }
     }
     return section;
   }
@@ -747,6 +770,7 @@ export class UsageWidget {
   private renderMeter(meter: UsageMeter): HTMLElement {
     const row = el("div", "meter");
     row.dataset.nodeKey = `meter:${meter.key}`;
+    if (isChatGptPlanWindow(meter) && isAlertMeter(meter)) row.classList.add("plan-low");
     if (meter.workspace) row.classList.add("subscription-row");
     const top = el("div", "meter-top");
     if (meter.rawKind === "muse.topup") top.classList.add("meter-top-detail");
@@ -788,12 +812,12 @@ export class UsageWidget {
       return `${origin}${age ? ` · ${age}` : ""}`;
     }
     const source = formatSourceLabelLocalized(this.resolvedLanguage, meter.source);
-    const uncalibrated = meter.quotaState === "unknown" ? (this.resolvedLanguage === "zh-CN" ? "未校准" : "Uncalibrated") : formatConfidenceLabelLocalized(this.resolvedLanguage, meter.confidence);
+    const confidence = formatConfidenceLabelLocalized(this.resolvedLanguage, meter.confidence);
     const age = meter.observedAt ? formatAgeLocalized(this.resolvedLanguage, meter.observedAt) : "";
     const staleAfter = meter.workspace ? CHATGPT_SUBSCRIPTION_REFRESH_MS : STALE_METER_MS;
     const stale = (this.platform === "chatgpt" || this.platform === "muse") && meter.observedAt && Date.now() - meter.observedAt > staleAfter
       ? (this.resolvedLanguage === "zh-CN" ? " · 数据较旧" : " · Stale") : "";
-    return `${source} · ${uncalibrated}${age ? ` · ${age}` : ""}${stale}`;
+    return `${source} · ${confidence}${age ? ` · ${age}` : ""}${stale}`;
   }
 
   private renderMeterBottom(meter: UsageMeter): HTMLElement {
@@ -819,7 +843,8 @@ export class UsageWidget {
     if (meter.rawKind === "chatgpt.subscription") {
       return formatSubscriptionExpiryLocalized(this.resolvedLanguage, meter);
     }
-    return formatResetLocalized(this.resolvedLanguage, meter);
+    const duration = formatResetLocalized(this.resolvedLanguage, meter);
+    return duration && isChatGptPlanWindow(meter) ? this.text("gpt.resetIn", { duration }) : duration;
   }
 
   private formatUsedPercentValue(meter: UsageMeter): string {
@@ -873,15 +898,8 @@ export class UsageWidget {
   }
 
   private chatGptMeters(): UsageMeter[] {
-    const meters = [...(this.snapshot?.meters ?? [])].filter((meter) =>
-      hasMeaningfulValue(meter) && !isChatPassPath(meter.key));
+    const meters = currentChatGptMeters(this.snapshot?.meters ?? []).filter(hasMeaningfulValue);
     return meters.sort((a, b) => chatGptMeterPriority(a) - chatGptMeterPriority(b));
-  }
-
-  private chatGptPrimaryValue(): string {
-    const meters = this.chatGptMeters();
-    const primary = chatGptPrimaryMeter(meters);
-    return primary ? formatMeterValueLocalized(this.resolvedLanguage, primary) : "?";
   }
 
   private backoffRemainingMs(): number {
@@ -936,6 +954,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 function chatGptMeterPriority(meter: UsageMeter): number {
+  if (isChatGptPlanWindow(meter)) return meter.windowSeconds ?? Number.MAX_SAFE_INTEGER;
   const key = meter.key.toLowerCase();
   const label = meter.label.toLowerCase();
   if (key.startsWith("limits_progress:file_upload")) {
@@ -970,6 +989,7 @@ function groupChatGptMeters(
 ): Array<{ key: GptSectionKey; label: string; meters: UsageMeter[] }> {
   const groups: Record<GptSectionKey, UsageMeter[]> = {
     subscription: [],
+    plan: [],
     input: [],
     features: [],
     windows: [],
@@ -987,6 +1007,7 @@ function groupChatGptMeters(
 }
 
 function chatGptMeterSection(meter: UsageMeter): GptSectionKey {
+  if (isChatGptPlanWindow(meter)) return "plan";
   const key = meter.key.toLowerCase();
   const rawKind = meter.rawKind?.toLowerCase() ?? "";
   const label = meter.label.toLowerCase();

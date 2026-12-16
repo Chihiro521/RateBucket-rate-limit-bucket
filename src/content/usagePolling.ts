@@ -80,6 +80,7 @@ function meterValue(meter: UsageMeter): string {
     resetAt: meter.quotaState === "unknown" ? null : meter.resetAt,
     resetAfterSeconds: meter.quotaState === "unknown" ? null : meter.resetAfterSeconds,
     windowSeconds: meter.windowSeconds,
+    chatGptPlan: meter.chatGptPlan,
     source: meter.source,
     confidence: meter.confidence,
     rawKind: meter.rawKind,

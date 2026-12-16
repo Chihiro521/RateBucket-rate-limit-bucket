@@ -20,6 +20,49 @@ function setup(fetcher: (key: EndpointKey) => Promise<BridgeResponse>) {
 }
 
 describe("ChatGPT refresh controller", () => {
+  it("accepts retired-only and empty feature lists without retry errors or phantom balances", async () => {
+    const fetcher = vi.fn(async (key: EndpointKey) => key === "chatgpt:conversationInit"
+      ? { ...response(key), json: { limits_progress: [{ feature_name: "image_gen", remaining: 120 }] } }
+      : response(key));
+    const s = setup(fetcher);
+    await s.controller.refresh("startup");
+    expect(s.latest()).toMatchObject({ status: "ok", errorMessage: undefined });
+    expect(s.latest()?.meters.map((m) => m.key)).not.toContain("limits_progress:image_gen");
+    expect(s.latest()?.meters.find((m) => m.key === "wham:primary_window")?.remainingPercent).toBe(99);
+    s.advance(30_000);
+    await s.controller.refresh();
+    expect(fetcher.mock.calls.filter(([key]) => key === "chatgpt:conversationInit")).toHaveLength(2);
+    await s.controller.acceptIntercept("chatgpt:conversationInit", { limits_progress: [] }, 1_700_000_030_000, undefined, "scope-a");
+    expect(s.latest()?.status).toBe("ok");
+    s.controller.destroy();
+  });
+
+  it("replaces a cached pair with a weekly-only allowance and rejects a late pair", async () => {
+    const base = 1_700_000_000_000;
+    const both = { plan_type: "team", rate_limit: {
+      primary_window: { used_percent: 93, limit_window_seconds: 18_000 },
+      secondary_window: { used_percent: 23, limit_window_seconds: 604_800 }
+    } };
+    const s = setup(async (key) => response(key));
+    await s.controller.acceptIntercept("chatgpt:whamUsage", both, base, base, "scope-a");
+    const cached = s.latest()!;
+    expect(cached.meters.map((m) => m.remainingPercent)).toEqual([7, 77]);
+    s.readCache.mockResolvedValue(cached);
+    s.controller.reset();
+    s.advance(1000);
+    await s.controller.acceptIntercept("chatgpt:whamUsage", { plan_type: "pro", rate_limit: {
+      primary_window: { used_percent: 12, limit_window_seconds: 604_800, reset_after_seconds: 90 },
+      secondary_window: null
+    } }, base + 1000, base + 500, "scope-a");
+    await s.controller.acceptIntercept("chatgpt:codexUsage", both, base + 1200, base + 100, "scope-a");
+    await s.controller.acceptIntercept("chatgpt:whamUsage", { credits: { balance: 5 } }, base + 1500, undefined, "scope-a");
+    expect(s.latest()!.meters).toMatchObject([
+      { key: "wham:primary_window", label: "Weekly window", remainingPercent: 88, resetAt: base + 91_000 },
+      { key: "wham:credits", remaining: 5 }
+    ]);
+    s.controller.destroy();
+  });
+
   it("rechecks once when another workspace reaches its renewal date", async () => {
     vi.useFakeTimers();
     const base = 1_700_000_000_000;
@@ -77,11 +120,8 @@ describe("ChatGPT refresh controller", () => {
     await s.controller.acceptIntercept("chatgpt:imageGeneration", { kind: "daily_limit", evidence: "assistant", cooldownSeconds: 71_880 }, base, base, "scope-a");
     s.advance(1000);
     await s.controller.acceptIntercept("chatgpt:imageGeneration", { kind: "success", evidence: "server" }, base + 1000, base + 500, "scope-a");
-    const meter = s.latest()!.meters.find((item) => item.key === "limits_progress:image_gen")!;
-    expect(meter.quotaState).toBe("unknown");
-    expect(meter.imageLimit).toBeUndefined();
-    expect(meter.resetAt).toBeUndefined();
-    expect(meter.rawKind).not.toBe("chatgpt.image_recovery");
+    expect(s.latest()!.meters).toEqual([]);
+    await vi.waitFor(() => expect(s.writeCache).toHaveBeenLastCalledWith(expect.objectContaining({ meters: [] })));
   });
   it("keeps image limits per account and rechecks the old account's expiry when switching back", async () => {
     const s = setup(async (key) => response(key)), base = 1_700_000_000_000;
@@ -92,14 +132,13 @@ describe("ChatGPT refresh controller", () => {
     expect(s.latest()).toBeNull();
     await s.controller.acceptIntercept("chatgpt:conversationInit", { limits_progress: [{ feature_name: "image_gen", remaining: 120 }] }, base + 1, undefined, "scope-b");
     expect(s.latest()!.scopeKey).toBe("scope-b");
-    expect(s.latest()!.meters[0].quotaState).toBe("unknown");
-    expect(s.latest()!.meters[0].resetAt).toBeNull();
+    expect(s.latest()!.meters).toEqual([]);
     s.advance(60_000); s.controller.reset();
     await s.controller.acceptIntercept("chatgpt:conversationInit", { limits_progress: [{ feature_name: "image_gen", remaining: 120 }] }, base + 60_000, undefined, "scope-a");
     expect(s.latest()!.scopeKey).toBe("scope-a");
     expect(s.latest()!.meters[0].rawKind).toBe("chatgpt.image_recovery");
     await s.controller.acceptIntercept("chatgpt:imageGeneration", { kind: "success", evidence: "server" }, base + 60_001, undefined, "scope-a");
-    expect(s.latest()!.meters[0].rawKind).not.toBe("chatgpt.image_recovery");
+    expect(s.latest()!.meters).toEqual([]);
   });
   it("does not apply an old account's intercepted limit after its cache read loses a race", async () => {
     const s = setup(async (key) => response(key)), oldCache = deferred<UsageSnapshot | null>(), base = 1_700_000_000_000;
@@ -108,8 +147,7 @@ describe("ChatGPT refresh controller", () => {
     await s.controller.acceptIntercept("chatgpt:conversationInit", { limits_progress: [{ feature_name: "image_gen", remaining: 120 }] }, base + 1, undefined, "scope-b");
     oldCache.resolve(null); await old;
     expect(s.latest()!.scopeKey).toBe("scope-b");
-    expect(s.latest()!.meters[0].quotaState).toBe("unknown");
-    expect(s.latest()!.meters[0].imageLimit).toBeUndefined();
+    expect(s.latest()!.meters).toEqual([]);
   });
   it("preserves an explicit server image cap until its reset and then requires actual recovery evidence", async () => {
     const s = setup(async (key) => response(key)), base = 1_700_000_000_000;
@@ -130,7 +168,7 @@ describe("ChatGPT refresh controller", () => {
     expect(s.latest()!.meters).toHaveLength(1);
     expect(s.latest()!.meters[0]).toMatchObject({ quotaState: "blocked", resetAt: base + 7_200_000 });
   });
-  it("replaces the image value with the daily limit and preserves its recovery time across polls", async () => {
+  it("shows only the daily limit and preserves its recovery time across polls", async () => {
     const s = setup(async (key) => response(key));
     await s.controller.acceptIntercept("chatgpt:conversationInit", { limits_progress: [{ feature_name: "image_gen", remaining: 120 }] }, 1_700_000_000_001, undefined, "scope-a");
     await s.controller.acceptIntercept("chatgpt:imageGeneration", { kind: "daily_limit", evidence: "assistant", cooldownSeconds: 71_880 }, 1_700_000_000_000, undefined, "scope-a");
@@ -151,7 +189,7 @@ describe("ChatGPT refresh controller", () => {
     expect(s.latest()!.meters.find((meter) => meter.key === "limits_progress:image_gen")?.rawKind).toBe("chatgpt.image_recovery");
     await s.controller.acceptIntercept("chatgpt:imageGeneration", { kind: "daily_limit", evidence: "assistant" }, base + 60_000, base + 60_000, "scope-a");
     await s.controller.acceptIntercept("chatgpt:imageGeneration", { kind: "success", evidence: "server" }, base + 70_000, base + 70_000, "scope-a");
-    expect(s.latest()!.meters.find((meter) => meter.key === "limits_progress:image_gen")?.quotaState).toBe("unknown");
+    expect(s.latest()!.meters.some((meter) => meter.key === "limits_progress:image_gen")).toBe(false);
     await s.controller.acceptIntercept("chatgpt:imageGeneration", { kind: "daily_limit", evidence: "assistant" }, base + 80_000, base + 60_000, "scope-a");
     expect(s.latest()!.meters.some((meter) => meter.imageLimit)).toBe(false);
   });

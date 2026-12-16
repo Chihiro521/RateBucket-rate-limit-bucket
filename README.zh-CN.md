@@ -12,7 +12,7 @@ RateBucket 是一个本地优先的 Chrome 扩展，用来查看 Grok、Claude�
 
 RateBucket 可以从源码本地安装，也维护了 Chrome Web Store 提交/更新材料，见 `chrome-webstore-archive/`。
 
-当前源码版本为 v0.1.8，已发布的扩展包见 [GitHub Releases](https://github.com/Chihiro521/RateBucket-rate-limit-bucket/releases)。本次变更见 [v0.1.8 更新公告](docs/releases/v0.1.8.md) 和 [CHANGELOG.md](CHANGELOG.md)。
+当前源码版本为 v0.1.9，已发布的扩展包见 [GitHub Releases](https://github.com/Chihiro521/RateBucket-rate-limit-bucket/releases)。本次变更见 [v0.1.9 更新公告](docs/releases/v0.1.9.md) 和 [CHANGELOG.md](CHANGELOG.md)。
 
 每次公开上架或更新前，请复核商店文案、托管隐私政策、权限说明、截图和打包视觉资源，确保它们和当前扩展行为一致。
 
@@ -23,7 +23,7 @@ RateBucket 可以从源码本地安装，也维护了 Chrome Web Store 提交/�
 - 通过平台专用 normalizer 跟踪 Grok、Claude、ChatGPT、Gemini、Kimi、Perplexity 和 Muse 的用量信号。
 - Grok credits 会按一个加权总用量 bucket 展示，并把 Imagine、聊天、Grok Build 和 API 作为贡献分段显示。
 - 以 meter 为粒度合并兼容快照，让 ChatGPT 多个端点的数据可以一起展示，同时在功能被禁用时替换旧的正额度。
-- 在信号可用时展示 ChatGPT 订阅到期时间、输入/附件额度、功能额度、用量窗口和 Codex 相关窗口。
+- 展示 ChatGPT 当前工作区的订阅、ChatGPT 与 Codex 的套餐额度，以及单独的文件和功能限制。
 - ChatGPT 标签页可见时每 30 秒主动查询额度，数值变化后无需重载网页即可更新。
 - 保存短期本地缓存和退避状态，避免频繁失败刷新。
 - 其他平台保留本地估算；ChatGPT 和 Muse 使用接口返回的额度。
@@ -172,9 +172,11 @@ RateBucket 尽量保持本地运行：
 
 前台每 30 秒独立查询 conversation/init、wham/usage 和文件库容量，也接收页面自然返回的额度数据。并发请求逐项更新，失败不会刷新旧读数的成功时间。
 
-文件库按 GiB 展示；额外 Credits 与可用重置次数不是套餐内普通额度。图像读数暂时保留并标注未校准，不增加近 7 天图像统计。超出 2 分钟未更新的项目标为旧数据，旧读数最多保留 30 分钟。
+按 [OpenAI 的共享额度规则](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)，启用共享后，高级推理、语音、生图与 Codex 共用套餐额度，Instant 文字聊天不扣减。Plus 和 Business Standard 的 5 小时和每周额度都要有剩余，两个窗口分别重置。Pro 和 Business Premium 只有每周额度。
 
-当前页面的助手最终回复报告每日图像额度耗尽时，直接在原有“图像生成”行显示“已达到上限”，并根据回复的等待时长显示本地预计恢复时间。缺少等待时长时显示“恢复时间未知”。后续未校准的 120 不会覆盖这个状态。恢复时间到期后改为“待确认恢复”，实际成功出图才清除；再次报告达到上限则更新时间。等待时间最多保留 24 小时，未提供时间则 30 分钟后转为待确认。仅被动观察当前页面请求及其相关响应，不新增生图、重试或历史聊天查询。助手文字的来源会明确标注，不作为已校准的服务器额度。
+悬浮球按接口实际返回的窗口分别显示剩余百分比，面板列出各自的重置倒计时。额外 Credits、可用重置次数、模型限额和文件库空间（GiB）单独列出。普通额度超过 2 分钟未更新时标记为旧数据，最多保留 30 分钟。
+
+扩展不再显示旧的图像剩余张数，也不把共享百分比换算成张数。只有接口明确报告生图受限或当前页面的助手最终回复报告达到每日上限时，才出现“图像生成”行。助手回复提供的等待时间标为“预计恢复”，缺失时显示“恢复时间未知”。等待时间最多保留 24 小时，未提供时间则 30 分钟后转为“待确认恢复”。再次报告上限会更新时间，实际出图成功后该行消失。扩展只观察当前页面请求及其相关响应，不主动生图、重试或查询历史聊天。
 
 订阅栏默认显示当前空间。一个登录账号有多个空间时，点击「订阅」可查看个人空间和各个 Business 空间，切换空间后自动收起。自动续费显示距续费时间，取消续费后显示距到期时间，免费版不显示倒计时。日期按浏览器本地时间显示，每秒更新。
 

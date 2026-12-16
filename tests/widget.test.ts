@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UsageWidget } from "../src/content/widget";
-import { normalizeChatGptAccountsCheck } from "../src/platforms/chatgpt";
+import { normalizeChatGptAccountsCheck, normalizeChatGptWhamUsage } from "../src/platforms/chatgpt";
 import type { PlatformId, UsageSnapshot } from "../src/platforms/types";
 import { museSnapshotFromResult, parseMuseSubscriptionJson } from "../src/platforms/muse";
 import { MUSE_RESPONSE } from "./museFixture";
@@ -34,6 +34,36 @@ beforeEach(() => {
 afterEach(() => { widgets.forEach((widget) => widget.destroy()); document.documentElement.querySelectorAll("#ai-usage-floating-monitor").forEach((node) => node.remove()); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("existing widget experience", () => {
+  it("shows both plan percentages ahead of separate limits, then only the returned weekly window", () => {
+    const { widget, root } = mount();
+    const meters = normalizeChatGptWhamUsage({ plan_type: "plus", rate_limit: {
+      primary_window: { used_percent: 100, limit_window_seconds: 604_800 },
+      secondary_window: { used_percent: 3, limit_window_seconds: 18_000, reset_at: Date.now() + 3600_000 }
+    }, credits: { balance: "0" }, code_review_rate_limit: { primary_window: { used_percent: 99 } } });
+    const blocked = { ...snapshot("chatgpt").meters[1], quotaState: "blocked" as const, remaining: 0 };
+    widget.setSnapshot({ ...snapshot("chatgpt"), meters: [blocked, ...meters] }); flush();
+    const plan = root.querySelector(".meter-section")!;
+    expect(plan.textContent).toContain("ChatGPT / Codex 套餐额度");
+    expect(plan.textContent).toContain("Instant");
+    expect(plan.textContent).toContain("1小时后重置");
+    expect(plan.textContent).not.toContain("代码审查");
+    expect(Array.from(plan.querySelectorAll(".meter-value"), (n) => n.textContent)).toEqual(["97% 剩余", "0% 剩余"]);
+    expect(root.textContent).toContain("已达到上限");
+    root.querySelector<HTMLButtonElement>('button[title="隐藏用量面板"]')!.click(); flush();
+    const chip = root.querySelector<HTMLButtonElement>(".gpt-restore-chip")!;
+    expect(Array.from(chip.querySelectorAll(".primary span"), (n) => n.textContent)).toEqual(["5h 97%", "周 0%"]);
+    expect(chip.querySelector(".plan-low")?.textContent).toBe("周 0%");
+    expect(chip.title).toContain("每周窗口 0% 剩余");
+    widget.setLanguageMode("en");
+    widget.setSnapshot({ ...snapshot("chatgpt"), meters: normalizeChatGptWhamUsage({ plan_type: "pro",
+      rate_limit: { primary_window: { used_percent: 99.8, limit_window_seconds: 604_800 } } }) }); flush();
+    expect(chip.querySelector(".primary")?.textContent).toBe("Wk 0.2%");
+    chip.click(); flush();
+    expect(root.textContent).toContain("Weekly window");
+    expect(root.textContent).not.toContain("5-hour");
+    expect(root.textContent).toContain("0.2% remaining");
+  });
+
   it("expands subscriptions in place, ticks each workspace and collapses on a switch", () => {
     const { widget, root, refresh } = mount();
     const end = new Date(Date.now() + 120_000).toISOString();
@@ -144,10 +174,11 @@ describe("existing widget experience", () => {
     select.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); flush();
     expect(root.querySelector(".settings-popover")).toBeNull(); expect(root.activeElement).toBe(button);
   });
-  it("does not draw invented image progress and labels stale data independently", () => {
+  it("hides cached image counts and labels stale data independently", () => {
     const { root } = mount();
-    const row = root.querySelector('[data-node-key="meter:limits_progress:image_gen"]')!;
-    expect(row.querySelector(".bar")).toBeNull(); expect(row.textContent).toContain("未校准");
+    expect(root.querySelector('[data-node-key="meter:limits_progress:image_gen"]')).toBeNull();
+    expect(root.textContent).not.toContain("未校准");
+    const row = root.querySelector('[data-node-key="meter:limits_progress:deep_research"]')!;
     vi.advanceTimersByTime(121_000); flush(); expect(row.textContent).toContain("数据较旧");
   });
 

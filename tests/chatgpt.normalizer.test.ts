@@ -9,7 +9,31 @@ import {
 import type { BridgeResponse, UsageEndpointFetcher } from "../src/platforms/types";
 
 describe("chatgpt normalizer", () => {
-  it("normalizes limits_progress for deep research and image generation", () => {
+  it.each(["primary_window", "secondary_window"])("uses the reported weekly duration in either slot (%s)", (slot) => {
+    const meters = normalizeChatGptWhamUsage({ plan_type: "pro", rate_limit: {
+      [slot]: { used_percent: 14, window_size_seconds: "604800", reset_after_seconds: 1234, reset_at: 1_800_000_000 }
+    } });
+    expect(meters).toMatchObject([{ label: "Weekly window", chatGptPlan: "Pro", remainingPercent: 86,
+      resetAt: 1_800_000_000, resetAfterSeconds: null }]);
+  });
+
+  it("keeps independent model limits named and separate from a weekly-only plan", () => {
+    const meters = normalizeChatGptWhamUsage({
+      plan_type: "self_serve_business_prolite",
+      rate_limit: { primary_window: { remaining_percent: 62, limit_window_seconds: 604_800 } },
+      additional_rate_limits: [{ limit_name: "Example model", metered_feature: "model", rate_limit: {
+        primary_window: { used_percent: 96, limit_window_seconds: 604_800 },
+        secondary_window: { used_percent: 12, limit_window_seconds: 18_000 }
+      } }]
+    });
+    expect(meters).toMatchObject([
+      { label: "Weekly window", chatGptPlan: "Business", remainingPercent: 62 },
+      { label: "Example model Weekly window", remainingPercent: 4 },
+      { label: "Example model 5-hour window", remainingPercent: 88 }
+    ]);
+  });
+
+  it("keeps separately reported limits and omits the legacy image count", () => {
     const normalized = normalizeChatGptConversationInit({
       default_model_slug: "gpt-5",
       limits_progress: [
@@ -34,14 +58,11 @@ describe("chatgpt normalizer", () => {
     expect(normalized.defaultModelSlug).toBe("gpt-5");
     expect(normalized.meters.map((meter) => meter.label)).toEqual([
       "Deep Research",
-      "Image Generation",
       "Computer Use"
     ]);
     expect(normalized.meters[0].remaining).toBe(4);
     expect(normalized.meters[0].resetAt).toBe("2026-05-01T00:00:00Z");
-    expect(normalized.meters[1].resetAt).toBeNull();
-    expect(normalized.meters[1].resetAfterSeconds).toBe(3600);
-    expect(normalized.meters[2].resetAt).toBe("2026-05-02T00:00:00Z");
+    expect(normalized.meters[1].resetAt).toBe("2026-05-02T00:00:00Z");
   });
 
   it("treats numeric limits_progress reset_after strings as relative seconds", () => {

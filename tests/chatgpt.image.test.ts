@@ -45,9 +45,9 @@ describe("image generation reports", () => {
     expect(formatImageRecoveryLocalized("en", meter)).toBe("Estimated recovery 10-25 13:08");
     expect(formatImageRecoveryLocalized("zh-CN", { ...meter, resetAt: undefined })).toBe("恢复时间未知");
   });
-  it("does not label an uncalibrated value as an image balance", () => {
+  it("never formats a legacy image count as a balance", () => {
     expect(formatMeterValueLocalized("zh-CN", { key: "limits_progress:image_gen", label: "Image Generation", remaining: 120,
-      quotaState: "unknown", source: "api", confidence: "low" })).toBe("未校准读数 120");
+      quotaState: "unknown", source: "api", confidence: "low" })).toBe("未知");
   });
 });
 

@@ -1,4 +1,5 @@
 import type { PlatformId, UsageSnapshot } from "../platforms/types";
+import { currentChatGptMeters } from "../platforms/presentation";
 
 export const CACHE_TTL_MS = 60_000;
 export const MIN_REFRESH_INTERVAL_MS = 30_000;
@@ -70,7 +71,7 @@ export async function getCachedSnapshot(
   return {
     ...value,
     // Older builds could cache the default personal plan under a team scope.
-    meters: platform === "chatgpt" ? value.meters.filter((meter) =>
+    meters: platform === "chatgpt" ? currentChatGptMeters(value.meters).filter((meter) =>
       meter.rawKind !== "chatgpt.subscription" || meter.workspace) : value.meters,
     cacheAgeMs: Math.max(0, Date.now() - (value.checkedAt ?? value.updatedAt))
   };
@@ -81,7 +82,7 @@ export function setCachedSnapshot(snapshot: UsageSnapshot): Promise<void> {
   const { cacheAgeMs: _cacheAgeMs, ...persisted } = snapshot;
   if (snapshot.platform === "chatgpt") {
     // Other workspaces and their names are for the live view only.
-    persisted.meters = snapshot.meters.filter((meter) =>
+    persisted.meters = currentChatGptMeters(snapshot.meters).filter((meter) =>
       meter.rawKind !== "chatgpt.subscription" || meter.key === "chatgpt:subscription"
     ).map((meter) => meter.workspace
       ? { ...meter, workspace: { kind: meter.workspace.kind, plan: meter.workspace.plan } }
