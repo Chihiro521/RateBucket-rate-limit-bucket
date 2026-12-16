@@ -37,10 +37,11 @@ export type UsageMeter = {
   resetAfterSeconds?: number | null;
   windowSeconds?: number | null;
   chatGptPlan?: string;
+  creditScope?: "personal" | "workspace";
   source: UsageSource;
   confidence: Confidence;
   metricKind?: "quota" | "balance" | "subscription";
-  unit?: "count" | "percent" | "credits" | "bytes";
+  unit?: "count" | "percent" | "credits" | "bytes" | "usd";
   quotaState?: "blocked" | "unknown";
   imageLimit?: true;
   requestStartedAt?: number;
@@ -86,6 +87,7 @@ export type EndpointKey =
   | "chatgpt:codexUsage"
   | "chatgpt:whamTasksRateLimit"
   | "chatgpt:accountsCheck"
+  | "chatgpt:creditBalance"
   | "chatgpt:libraryStorage"
   | "chatgpt:imageGeneration"
   | "gemini:usageBatchExecute"

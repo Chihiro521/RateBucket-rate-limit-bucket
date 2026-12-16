@@ -1383,6 +1383,8 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
 .meter-label { min-width: 0; overflow-wrap: anywhere; white-space: normal; font-size: 13px; }
 .meter-value { text-align: right; font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .meter-top-detail { flex-direction: column; gap: 4px; }
+.credit-row { flex-wrap: wrap; gap: 3px 8px; }
+.credit-row .meter-value { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .meter-top-detail .meter-value { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .meter-bottom { flex-wrap: wrap; gap: 5px 8px; font-size: 12px; }
 .subscription-toggle {

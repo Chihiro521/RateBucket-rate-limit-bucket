@@ -5,6 +5,7 @@ import type {
   UsageSource
 } from "./types";
 import { chatGptPlanName, normalizeChatGptAccountsCheck } from "./chatgptSubscriptions";
+import { normalizeCreditBalance, normalizeMemberLimit } from "./chatgptCredits";
 import { isChatPassPath } from "./presentation";
 import {
   asArray,
@@ -242,8 +243,8 @@ export function normalizeChatGptWhamUsage(
   }
   const meters: UsageMeter[] = [];
   const rateLimit = getRecord(root, "rate_limit");
+  const chatGptPlan = chatGptPlanName(getString(root, "plan_type"));
   if (rateLimit) {
-    const chatGptPlan = chatGptPlanName(getString(root, "plan_type"));
     for (const slot of ["primary_window", "secondary_window"] as const) {
       const record = getRecord(rateLimit, slot);
       if (!record) continue;
@@ -277,23 +278,8 @@ export function normalizeChatGptWhamUsage(
     }
   }
 
-  const credits = getRecord(root, "credits");
-  if (credits) {
-    const unlimited = asBoolean(credits.unlimited);
-    const balance = getNumber(credits, "balance");
-    if (unlimited !== null || balance !== null || asBoolean(credits.has_credits) !== null) {
-      meters.push({
-        key: "wham:credits",
-        label: unlimited ? "Credits (unlimited)" : "Credits",
-        remaining: balance,
-        source,
-        confidence: balance !== null || unlimited === true ? "medium" : "low",
-        metricKind: "balance",
-        unit: "credits",
-        rawKind: "credits"
-      });
-    }
-  }
+  meters.push(...normalizeCreditBalance(root.credits, source, "wham:credits", chatGptPlan));
+  meters.push(...normalizeMemberLimit(root.spend_control, source, chatGptPlan));
 
   const resets = getRecord(root, "rate_limit_reset_credits");
   const available = resets ? getNumber(resets, "available_count") : null;
@@ -314,7 +300,8 @@ function normalizeAdditionalWhamUsageWindows(
     "root.rate_limit.primary_window",
     "root.rate_limit.secondary_window",
     "root.code_review_rate_limit.primary_window",
-    "root.credits"
+    "root.credits",
+    "root.spend_control.individual_limit"
   ]);
   return collectUsageCandidates(root, "root", {
     maxDepth: 7,
@@ -912,6 +899,7 @@ export function normalizeChatGptEndpoint(key: string, json: unknown, source: Usa
   if (key === "chatgpt:conversationInit") return normalizeChatGptConversationInit(json, source).meters;
   if (key === "chatgpt:libraryStorage") return normalizeChatGptLibraryStorage(json, source);
   if (key === "chatgpt:accountsCheck") return normalizeChatGptAccountsCheck(json, source);
+  if (key === "chatgpt:creditBalance") return normalizeCreditBalance(json, source, key);
   return normalizeChatGptWhamUsage(json, source);
 }
 
@@ -933,6 +921,9 @@ export function normalizeChatGptIntercepted(
   json: unknown
 ): UsageMeter[] {
   const path = safePathname(url);
+  if (path === "/backend-api/accounts/current/remaining_balance") {
+    return normalizeCreditBalance(json, "intercepted", "chatgpt:creditBalance");
+  }
   if (path === "/backend-api/conversation/init") {
     return normalizeChatGptConversationInit(json, "intercepted").meters;
   }

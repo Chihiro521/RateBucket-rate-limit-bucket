@@ -5,6 +5,7 @@ import type {
 } from "../platforms/types";
 import { ChatGptSession } from "./chatgptSession";
 import { selectChatGptWorkspaces } from "../platforms/chatgptSubscriptions";
+import { projectCreditBalance } from "../platforms/chatgptCredits";
 import { ChatGptImageObserver } from "./chatgptImageObserver";
 import { MuseSubscriptionBridge } from "./museSubscription";
 import { parseMuseSubscriptionText } from "../platforms/muse";
@@ -182,8 +183,9 @@ function resolveEndpoint(
       method: "GET",
       url: "https://chatgpt.com/backend-api/wham/usage"
     },
-
-
+    "chatgpt:creditBalance": {
+      platform: "chatgpt", method: "GET", url: CREDIT_URL
+    },
     "chatgpt:accountsCheck": {
       platform: "chatgpt",
       method: "GET",
@@ -331,6 +333,13 @@ function endpointBody(endpoint: EndpointDefinition): BodyInit | undefined {
   return JSON.stringify(endpoint.body);
 }
 
+const CREDIT_URL = "https://chatgpt.com/backend-api/accounts/current/remaining_balance";
+
+function creditUrl(account?: string): string | undefined {
+  return account && /^[a-zA-Z0-9_-]+$/.test(account)
+    ? `https://chatgpt.com/backend-api/accounts/${account}/remaining_balance` : undefined;
+}
+
 async function fetchEndpoint(
   endpoint: EndpointDefinition,
   requestId: string,
@@ -354,7 +363,9 @@ async function fetchEndpoint(
       activeAccount = session.account;
     }
 
-    const response = await ownedFetch(endpoint.url, {
+    const url = endpointKey === "chatgpt:creditBalance" ? creditUrl(activeAccount) : endpoint.url;
+    if (!url || (endpointKey === "chatgpt:creditBalance" && !scopeKey)) throw new Error("No active account");
+    const response = await ownedFetch(url, {
       method: endpoint.method,
       credentials: "include",
       cache: "no-store",
@@ -365,7 +376,7 @@ async function fetchEndpoint(
     if (endpoint.platform === "chatgpt" && (controller.signal.aborted || context !== chatGptContext)) throw new Error("Account context changed");
 
     if (!response.ok) {
-      if (endpoint.platform === "chatgpt" && response.status === 401) chatGptSession.invalidate();
+      if (endpoint.platform === "chatgpt" && endpointKey !== "chatgpt:creditBalance" && response.status === 401) chatGptSession.invalidate();
       return {
         source: SOURCE,
         direction: "main-to-content",
@@ -430,7 +441,8 @@ async function fetchEndpoint(
       ok: true,
       platform: endpoint.platform,
       endpointKey,
-      json: endpointKey === "chatgpt:accountsCheck" ? { workspaces: selectChatGptWorkspaces(json, activeAccount) } : json,
+      json: endpointKey === "chatgpt:accountsCheck" ? { workspaces: selectChatGptWorkspaces(json, activeAccount) }
+        : endpointKey === "chatgpt:creditBalance" ? projectCreditBalance(json) : json,
       ...(endpoint.platform === "chatgpt" ? { scopeKey, requestStartedAt: requestedAt, observedAt: Date.now() } : {})
     };
   } catch (error) {
@@ -442,7 +454,8 @@ async function fetchEndpoint(
       platform: endpoint.platform,
       endpointKey,
       error: {
-        message: error instanceof Error ? error.message : "Network error"
+        message: endpointKey === "chatgpt:creditBalance" ? "Credit balance unavailable"
+          : error instanceof Error ? error.message : "Network error"
       }
     };
   } finally {
@@ -463,12 +476,14 @@ function installFetchIntercept(): void {
       rememberGeminiBatchExecuteRequest(input, init);
       const requestedAt = Date.now();
       const rawUrl = requestUrl(input);
-      if (rawUrl.startsWith("https://chatgpt.com/backend-api/") || rawUrl.startsWith("/backend-api/")) {
+      const usageRequest = getUsageRequest(input, init);
+      // Reading a different workspace's balance must not select that workspace.
+      if (usageRequest?.endpointKey !== "chatgpt:creditBalance" &&
+          (rawUrl.startsWith("https://chatgpt.com/backend-api/") || rawUrl.startsWith("/backend-api/"))) {
         chatGptSession.observeAccount(requestHeaderValue(input, init, "ChatGPT-Account-ID"));
       }
       const scopeKey = chatGptSession.scope();
       const context = chatGptContext;
-      const usageRequest = getUsageRequest(input, init);
       const response = await originalFetch(input, init);
       const chatGptRequest = rawUrl.startsWith("https://chatgpt.com/") || rawUrl.startsWith("/backend-api/") || rawUrl === "/api/auth/session";
       if (chatGptRequest && context !== chatGptContext) return response;
@@ -494,7 +509,14 @@ function installFetchIntercept(): void {
         if (response.ok) {
           void response.clone().json().then(async (json) => {
             if (context !== chatGptContext) return;
-            if (usageRequest.endpointKey === "chatgpt:accountsCheck") {
+            if (usageRequest.endpointKey === "chatgpt:creditBalance") {
+              const session = await chatGptSession.read();
+              const url = new URL(rawUrl, window.location.origin);
+              const header = requestHeaderValue(input, init, "ChatGPT-Account-ID");
+              if (context !== chatGptContext || !session.scopeKey || url.origin + url.pathname !== creditUrl(session.account) ||
+                  (header !== null && header !== session.account)) return;
+              json = projectCreditBalance(json);
+            } else if (usageRequest.endpointKey === "chatgpt:accountsCheck") {
               const session = await chatGptSession.read();
               if (context !== chatGptContext) return;
               json = { workspaces: selectChatGptWorkspaces(json, session.account) };
@@ -756,6 +778,10 @@ function getUsageRequest(
   const info = usageUrlInfo(rawUrl);
   try {
     const url = new URL(rawUrl, window.location.origin);
+    if (url.origin === "https://chatgpt.com" && /^\/backend-api\/accounts\/[a-zA-Z0-9_-]+\/remaining_balance$/.test(url.pathname)) {
+      const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+      return method.toUpperCase() === "GET" ? { platform: "chatgpt", endpointKey: "chatgpt:creditBalance", url: CREDIT_URL } : null;
+    }
     if (museSubscription.matches(url, init?.method ?? (input instanceof Request ? input.method : "GET"), requestHeaderValue(input, init, "Next-Action"))) {
       return { platform: "muse", endpointKey: "muse:subscription", url: sanitizeUrl(rawUrl) };
     }

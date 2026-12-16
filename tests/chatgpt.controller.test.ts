@@ -20,6 +20,65 @@ function setup(fetcher: (key: EndpointKey) => Promise<BridgeResponse>) {
 }
 
 describe("ChatGPT refresh controller", () => {
+  it("removes a retired member cap and balance only on an explicit, current usage response", async () => {
+    const s = setup(async (key) => response(key));
+    const base = 1_700_000_000_000;
+    const usage = { credits: { balance: 42 }, spend_control: { individual_limit: { remaining: 10 } } };
+    const removed = { credits: null, spend_control: { individual_limit: null } };
+    await s.controller.acceptIntercept("chatgpt:whamUsage", usage, base, base, "scope-a");
+    await s.controller.acceptIntercept("chatgpt:whamUsage", removed, base + 1, base - 1, "scope-a");
+    await s.controller.acceptIntercept("chatgpt:whamUsage", data("chatgpt:whamUsage"), base + 2, base + 2, "scope-a");
+    expect(s.latest()?.meters).toHaveLength(3);
+    await s.controller.acceptIntercept("chatgpt:whamUsage", removed, base + 3, base + 3, "scope-a");
+    expect(s.latest()?.meters).toMatchObject([{ key: "wham:primary_window" }]);
+    s.controller.destroy();
+  });
+
+  it("deduplicates workspace balance checks, backs off on denial and keeps ordinary usage healthy", async () => {
+    let deny = false;
+    const fetcher = vi.fn(async (key: EndpointKey) => {
+      if (key === "chatgpt:creditBalance") return deny
+        ? { ...response(key), ok: false, error: { status: 403, message: "Denied" } }
+        : { ...response(key), json: { balance: "2,869" } };
+      if (key === "chatgpt:whamUsage") return { ...response(key), json: { ...data(key), plan_type: "team", credits: { balance: "0" } } };
+      if (key === "chatgpt:accountsCheck") return { ...response(key), json: { workspaces: [{ structure: "workspace", plan: "team" }] } };
+      return response(key);
+    });
+    const s = setup(fetcher);
+    const calls = () => fetcher.mock.calls.filter(([key]) => key === "chatgpt:creditBalance").length;
+    await s.controller.refresh("startup");
+    await s.controller.refresh();
+    expect(calls()).toBe(1);
+    expect(s.latest()?.meters.find((m) => m.key === "chatgpt:creditBalance")?.remaining).toBe(2869);
+    deny = true;
+    s.advance(5_000);
+    await s.controller.refresh("manual");
+    s.advance(30_000);
+    await s.controller.refresh();
+    expect(calls()).toBe(2);
+    expect(s.latest()?.meters.some((m) => m.key === "chatgpt:creditBalance")).toBe(false);
+    expect(s.latest()?.meters.find((m) => m.key === "wham:credits")?.remaining).toBe(0);
+    expect(s.latest()).toMatchObject({ status: "ok", errorMessage: undefined });
+    s.controller.destroy();
+  });
+
+  it("uses the selected workspace even without plan windows and discards late balances after a switch", async () => {
+    const late = deferred<BridgeResponse>();
+    const fetcher = vi.fn(async () => late.promise);
+    const s = setup(fetcher);
+    const base = 1_700_000_000_000;
+    const old = s.controller.acceptIntercept("chatgpt:accountsCheck",
+      { workspaces: [{ structure: "workspace" }] }, base, base, "scope-a");
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledWith("chatgpt:creditBalance"));
+    await s.controller.acceptIntercept("chatgpt:whamUsage", { plan_type: "plus", credits: { balance: 7 } }, base + 1, base + 1, "scope-b");
+    late.resolve({ ...response("chatgpt:creditBalance"), json: { balance: 2869 } });
+    await old;
+    await s.controller.acceptIntercept("chatgpt:creditBalance", { balance: 100 }, base + 2, base, "scope-a");
+    expect(s.latest()).toMatchObject({ scopeKey: "scope-b", meters: [{ key: "wham:credits", remaining: 7 }] });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    s.controller.destroy();
+  });
+
   it("accepts retired-only and empty feature lists without retry errors or phantom balances", async () => {
     const fetcher = vi.fn(async (key: EndpointKey) => key === "chatgpt:conversationInit"
       ? { ...response(key), json: { limits_progress: [{ feature_name: "image_gen", remaining: 120 }] } }

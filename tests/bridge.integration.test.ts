@@ -33,6 +33,45 @@ afterEach(() => {
 });
 
 describe("main-world bridge integration", () => {
+  it("reads only the selected account's credits and strips IDs and unrelated fields from both paths", async () => {
+    const payload = { balance: "2,869.25", metadata: "private-extra" };
+    const fetcher = vi.fn(async (url: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify(
+      String(url).endsWith("/api/auth/session")
+        ? { accessToken: "private-token", user: { id: "private-user" }, account: { id: "private-work" } }
+        : payload)));
+    const posted = await installChatGptBridge(fetcher);
+    const path = "/backend-api/accounts/private-work/remaining_balance";
+    await window.fetch("/backend-api/accounts/private-other/remaining_balance", { headers: { "ChatGPT-Account-ID": "private-other" } });
+    await window.fetch(path, { headers: { "ChatGPT-Account-ID": "private-other" } });
+    const page = await window.fetch(path + "?ref=private-extra");
+    expect(await page.json()).toEqual(payload);
+    await vi.waitFor(() => expect(posted.mock.calls.some(([m]) => m.kind === "interceptedUsage")).toBe(true));
+    window.dispatchEvent(new MessageEvent("message", { origin: window.location.origin, source: window,
+      data: { source, direction: "content-to-main", requestId: "credits", platform: "chatgpt", action: "fetchUsage",
+        payload: { account: "private-other" }, endpointKey: "chatgpt:creditBalance" } }));
+    await vi.waitFor(() => expect(posted.mock.calls.some(([m]) => m.requestId === "credits" && m.ok)).toBe(true));
+    expect(fetcher).toHaveBeenCalledWith("https://chatgpt.com" + path, expect.objectContaining({
+      method: "GET", headers: expect.objectContaining({ "ChatGPT-Account-ID": "private-work" })
+    }));
+    const messages = posted.mock.calls.map(([m]) => m).filter((m) => m.endpointKey === "chatgpt:creditBalance");
+    expect(messages).toHaveLength(2);
+    for (const message of messages) {
+      expect(message.scopeKey).toMatch(/^[a-f0-9]{64}$/);
+      expect(message.json).toEqual({ balance: 2869.25, unlimited: false });
+      expect(JSON.stringify(message)).not.toContain("private-");
+    }
+  });
+
+  it.each(["", "../other"])("does not guess a balance URL for an absent or invalid account (%s)", async (id) => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ accessToken: "test", user: { id: "u" }, account: { id } })));
+    const posted = await installChatGptBridge(fetcher);
+    window.dispatchEvent(new MessageEvent("message", { origin: window.location.origin, source: window,
+      data: { source, direction: "content-to-main", requestId: "credits", platform: "chatgpt", action: "fetchUsage",
+        endpointKey: "chatgpt:creditBalance" } }));
+    await vi.waitFor(() => expect(posted.mock.calls.some(([m]) => m.requestId === "credits" && !m.ok)).toBe(true));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it("projects the active session's workspace before forwarding passive and manual subscription checks", async () => {
     const personal = { account: { account_id: "private-personal", structure: "personal", plan_type: "free" } };
     const team = { account: { account_id: "private-work", structure: "workspace", plan_type: "team", name: "Studio" },

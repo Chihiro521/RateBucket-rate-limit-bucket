@@ -42,7 +42,7 @@ Before each public Chrome Web Store release or update, review the store listing 
 | --- | --- | --- |
 | Grok | `https://grok.com/*` | `grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig` gRPC-web credits config |
 | Claude | `https://claude.ai/*` | `/api/organizations`, `/api/organizations/{orgId}/usage` |
-| ChatGPT | `https://chatgpt.com/*` | `/backend-api/conversation/init`, `/backend-api/wham/usage`, `/backend-api/files/library/storage/usage`, `/backend-api/accounts/check/...` |
+| ChatGPT | `https://chatgpt.com/*` | `/backend-api/conversation/init`, `/backend-api/wham/usage`, `/backend-api/files/library/storage/usage`, `/backend-api/accounts/check/...`, `/backend-api/accounts/{account_id}/remaining_balance` |
 | Gemini | `https://gemini.google.com/*` | `jSf9Qc` RPC inside `/_/BardChatUi/data/batchexecute` |
 | Kimi | `https://www.kimi.com/*` | `/apiv2/kimi.gateway.membership.v2.MembershipService/GetSubscription` |
 | Perplexity | `https://perplexity.ai/*`, `https://www.perplexity.ai/*` | `/rest/rate-limit/all` |
@@ -177,11 +177,13 @@ The extension requests host access only for Grok, Claude, ChatGPT, Gemini, Kimi,
 
 ## ChatGPT quota updates
 
-ChatGPT uses conversation/init, wham/usage, and library storage usage. The visible page checks every 30 seconds and also accepts observed quota responses. Requests run independently. Failures do not reset the age of successful readings.
+ChatGPT uses conversation/init, wham/usage, and library storage usage. In a team workspace, RateBucket also checks remaining_balance for the selected workspace. The visible page checks every 30 seconds and also accepts observed quota responses. Requests run independently. Failures do not reset the age of successful readings.
 
 [OpenAI's shared allowance](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits) covers higher reasoning, voice, image generation and Codex. Instant text chats are excluded. On Plus and Business Standard, both the five-hour and weekly windows must have usage left. Each resets independently. Pro and Business Premium use a weekly window only.
 
 The chip shows the remaining percentage for each plan window the server returns. The panel adds a separate reset countdown for each window. Extra credits, available resets, model limits and library capacity (GiB) are listed separately. Ordinary quota readings are marked stale after two minutes and retained for up to 30 minutes.
+
+The panel shows the active workspace's credit balance or your personal credits when you switch back. If only a generic balance is available, the panel labels it “Credits”. When ChatGPT supplies a monthly spending limit for you, “My monthly limit” shows it separately with any reset time. A zero credit balance does not trigger a plan alert.
 
 RateBucket drops legacy image counts and never converts a percentage into an image count. The Image Generation row appears only when the server reports a specific limit or a final assistant reply on the current page reports a daily limit. The row labels assistant estimates and shows an unknown recovery time when none is provided. It changes to “Recovery unconfirmed” at the reported time, after at most 24 hours, or after 30 minutes without a time. A new report updates the row and a successful image result removes it. RateBucket only observes current-page requests and related responses. It does not generate images, retry requests or fetch historical chats.
 
@@ -296,7 +298,7 @@ RateBucket 可以从源码本地安装，也维护了 Chrome Web Store 提交/�
 | --- | --- | --- |
 | Grok | `https://grok.com/*` | `grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig` gRPC-web credits config |
 | Claude | `https://claude.ai/*` | `/api/organizations`、`/api/organizations/{orgId}/usage` |
-| ChatGPT | `https://chatgpt.com/*` | `/backend-api/conversation/init`、`/backend-api/wham/usage`、`/backend-api/files/library/storage/usage`、`/backend-api/accounts/check/...` |
+| ChatGPT | `https://chatgpt.com/*` | `/backend-api/conversation/init`、`/backend-api/wham/usage`、`/backend-api/files/library/storage/usage`、`/backend-api/accounts/check/...`、`/backend-api/accounts/{account_id}/remaining_balance` |
 | Gemini | `https://gemini.google.com/*` | `/_/BardChatUi/data/batchexecute` 中的 `jSf9Qc` RPC |
 | Kimi | `https://www.kimi.com/*` | `/apiv2/kimi.gateway.membership.v2.MembershipService/GetSubscription` |
 | Perplexity | `https://perplexity.ai/*`、`https://www.perplexity.ai/*` | `/rest/rate-limit/all` |
@@ -431,11 +433,13 @@ RateBucket 尽量保持本地运行：
 
 ## ChatGPT 查询与显示
 
-前台每 30 秒独立查询 conversation/init、wham/usage 和文件库容量，也接收页面自然返回的额度数据。并发请求逐项更新，失败不会刷新旧读数的成功时间。
+前台每 30 秒独立查询 conversation/init、wham/usage 和文件库容量，也接收页面自然返回的额度数据。进入团队工作空间后，插件还会查询当前空间的 remaining_balance。并发请求逐项更新，失败不会刷新旧读数的成功时间。
 
 按 [OpenAI 的共享额度规则](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)，启用共享后，高级推理、语音、生图与 Codex 共用套餐额度，Instant 文字聊天不扣减。Plus 和 Business Standard 的 5 小时和每周额度都要有剩余，两个窗口分别重置。Pro 和 Business Premium 只有每周额度。
 
 悬浮球按接口实际返回的窗口分别显示剩余百分比，面板列出各自的重置倒计时。额外 Credits、可用重置次数、模型限额和文件库空间（GiB）单独列出。普通额度超过 2 分钟未更新时标记为旧数据，最多保留 30 分钟。
+
+「余额与额外限额」优先显示当前工作空间的积分，切回个人空间后显示个人积分。只能读取通用余额时，保留「余额」标签。服务端返回成员月限额时，面板会单列「我的月限额」和可用的重置时间。积分为零不会触发套餐额度告警。
 
 扩展不再显示旧的图像剩余张数，也不把共享百分比换算成张数。只有接口明确报告生图受限或当前页面的助手最终回复报告达到每日上限时，才出现“图像生成”行。助手回复提供的等待时间标为“预计恢复”，缺失时显示“恢复时间未知”。等待时间最多保留 24 小时，未提供时间则 30 分钟后转为“待确认恢复”。再次报告上限会更新时间，实际出图成功后该行消失。扩展只观察当前页面请求及其相关响应，不主动生图、重试或查询历史聊天。
 

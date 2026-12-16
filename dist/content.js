@@ -142,6 +142,77 @@
     }
     return meters[0]?.key === "chatgpt:subscription" ? meters : [];
   }
+  function amount(value) {
+    if (typeof value === "string") {
+      const text = value.trim();
+      if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(text)) return null;
+      value = text.replaceAll(",", "");
+    }
+    const number = asNumber(value);
+    return number !== null && number >= 0 ? number : null;
+  }
+  function projectCreditBalance(json) {
+    const record = asRecord(json);
+    return { balance: amount(record?.balance), unlimited: asBoolean(record?.unlimited) === true };
+  }
+  function normalizeCreditBalance(json, source, key2, chatGptPlan) {
+    const { balance, unlimited } = projectCreditBalance(json);
+    if (balance === null && !unlimited) return [];
+    return [{
+      key: key2,
+      label: unlimited ? "Credits (unlimited)" : "Credits",
+      remaining: balance,
+      source,
+      chatGptPlan,
+      confidence: key2 === "chatgpt:creditBalance" ? "high" : "medium",
+      metricKind: "balance",
+      unit: "credits",
+      rawKind: "credits"
+    }];
+  }
+  function normalizeMemberLimit(json, source, chatGptPlan) {
+    const control = asRecord(json);
+    const limit = control && getRecord(control, "individual_limit");
+    if (!limit || limit.unit != null && limit.unit !== "credit" && limit.unit !== "credits" && limit.unit !== "usd") return [];
+    const total = amount(limit.limit);
+    const used = amount(limit.used);
+    const remaining = amount(limit.remaining) ?? (total !== null && used !== null ? Math.max(0, total - used) : null);
+    const percent = amount(limit.remaining_percent);
+    const remainingPercent = percent !== null && percent <= 100 ? percent : null;
+    if (remaining === null && remainingPercent === null && total === null) return [];
+    const resetAt = typeof limit.reset_at === "string" || typeof limit.reset_at === "number" ? limit.reset_at : null;
+    return [{
+      key: "wham:memberLimit",
+      label: "My monthly limit",
+      remaining,
+      total,
+      used,
+      remainingPercent,
+      resetAt,
+      source,
+      chatGptPlan,
+      confidence: "high",
+      metricKind: "balance",
+      unit: limit.unit === "usd" ? "usd" : "credits",
+      rawKind: "chatgpt.member_limit"
+    }];
+  }
+  function activeCreditScope(meters) {
+    const active = meters.find((m) => m.key === "chatgpt:subscription")?.workspace;
+    if (active) return active.kind;
+    const plan = meters.find((m) => m.chatGptPlan)?.chatGptPlan;
+    if (!plan) return void 0;
+    return plan.startsWith("Business") || plan === "Enterprise" || plan === "Edu" ? "workspace" : "personal";
+  }
+  function visibleCreditRows(meters) {
+    const scope = activeCreditScope(meters);
+    const direct = meters.some((m) => m.key === "chatgpt:creditBalance");
+    return meters.filter((m) => !direct || m.key !== "wham:credits").map((meter) => {
+      if (meter.key === "chatgpt:creditBalance") return { ...meter, creditScope: scope };
+      if (meter.key === "wham:credits" && scope === "personal") return { ...meter, creditScope: scope };
+      return meter;
+    });
+  }
   const IMAGE_GENERATION_KEY = "limits_progress:image_gen";
   function imageSignal(value) {
     const record = asRecord(value);
@@ -192,7 +263,7 @@
   function currentChatGptMeters(meters) {
     const current = [];
     for (const meter of meters) {
-      if (isChatPassPath(meter.key)) continue;
+      if (isChatPassPath(meter.key) || meter.key === "wham:root.spend_control.individual_limit") continue;
       if (meter.key !== IMAGE_GENERATION_KEY || meter.rawKind === "chatgpt.image_recovery") {
         current.push(meter);
       } else if (meter.quotaState === "blocked" || meter.rawKind === "blocked_features") {
@@ -404,8 +475,8 @@
     }
     const meters = [];
     const rateLimit = getRecord(root, "rate_limit");
+    const chatGptPlan = chatGptPlanName(getString(root, "plan_type"));
     if (rateLimit) {
-      const chatGptPlan = chatGptPlanName(getString(root, "plan_type"));
       for (const slot of ["primary_window", "secondary_window"]) {
         const record = getRecord(rateLimit, slot);
         if (!record) continue;
@@ -435,23 +506,8 @@
         meters.push(meter);
       }
     }
-    const credits = getRecord(root, "credits");
-    if (credits) {
-      const unlimited = asBoolean(credits.unlimited);
-      const balance = getNumber(credits, "balance");
-      if (unlimited !== null || balance !== null || asBoolean(credits.has_credits) !== null) {
-        meters.push({
-          key: "wham:credits",
-          label: unlimited ? "Credits (unlimited)" : "Credits",
-          remaining: balance,
-          source,
-          confidence: balance !== null || unlimited === true ? "medium" : "low",
-          metricKind: "balance",
-          unit: "credits",
-          rawKind: "credits"
-        });
-      }
-    }
+    meters.push(...normalizeCreditBalance(root.credits, source, "wham:credits", chatGptPlan));
+    meters.push(...normalizeMemberLimit(root.spend_control, source, chatGptPlan));
     const resets = getRecord(root, "rate_limit_reset_credits");
     const available = resets ? getNumber(resets, "available_count") : null;
     if (available !== null && available >= 0 && Number.isInteger(available)) {
@@ -466,7 +522,8 @@
       "root.rate_limit.primary_window",
       "root.rate_limit.secondary_window",
       "root.code_review_rate_limit.primary_window",
-      "root.credits"
+      "root.credits",
+      "root.spend_control.individual_limit"
     ]);
     return collectUsageCandidates(root, "root", {
       maxDepth: 7,
@@ -886,6 +943,7 @@
     if (key2 === "chatgpt:conversationInit") return normalizeChatGptConversationInit(json, source).meters;
     if (key2 === "chatgpt:libraryStorage") return normalizeChatGptLibraryStorage(json, source);
     if (key2 === "chatgpt:accountsCheck") return normalizeChatGptAccountsCheck(json, source);
+    if (key2 === "chatgpt:creditBalance") return normalizeCreditBalance(json, source, key2);
     return normalizeChatGptWhamUsage(json, source);
   }
   async function fetchChatGptUsage(fetcher) {
@@ -907,6 +965,9 @@
   }
   function normalizeChatGptIntercepted(url, json) {
     const path = safePathname(url);
+    if (path === "/backend-api/accounts/current/remaining_balance") {
+      return normalizeCreditBalance(json, "intercepted", "chatgpt:creditBalance");
+    }
     if (path === "/backend-api/conversation/init") {
       return normalizeChatGptConversationInit(json, "intercepted").meters;
     }
@@ -1208,6 +1269,8 @@
       }
       const epoch = this.epoch;
       const queries = [];
+      const credits = this.refreshCredits(reason === "manual");
+      if (credits) queries.push(credits);
       if (this.scope && (reason === "manual" || reason === "poll" && !this.subscriptionTimer)) {
         const check = this.refreshSubscriptions(reason === "manual");
         if (check) queries.push(check);
@@ -1249,6 +1312,7 @@
     }
     async acceptIntercept(key2, json, observedAt, requestedAt = observedAt, scope) {
       const epoch = this.epoch;
+      if (key2 === "chatgpt:creditBalance" && (!scope || this.scope && this.scope !== scope)) return;
       if (this.scope && !scope) return;
       await this.adoptScope(scope);
       if (this.disposed || epoch !== this.epoch || scope && scope !== this.scope) return;
@@ -1274,12 +1338,48 @@
         return;
       }
       const meters = this.stamp(normalizeChatGptEndpoint(key2, json, "intercepted"), observedAt, requestedAt);
+      this.clearUnavailableCredits(key2, json, meters, requestedAt);
       if (!meters.length && !(key2 === "chatgpt:conversationInit" && hasChatGptFeatureList(json))) return;
       const state = this.state(key2);
       state.lastSuccess = Math.max(state.lastSuccess, observedAt);
       state.retryAt = 0;
       state.failures = 0;
       this.accept(meters, observedAt);
+      if (key2 === "chatgpt:accountsCheck" || key2 === "chatgpt:whamUsage" || key2 === "chatgpt:codexUsage") {
+        await this.refreshCredits();
+      }
+    }
+    refreshCredits(force = false) {
+      if (!this.scope || activeCreditScope(this.snapshot?.meters ?? []) !== "workspace") return;
+      const key2 = "chatgpt:creditBalance";
+      const state = this.state(key2);
+      if (state.flight) return state.flight;
+      const now = this.now();
+      if (state.retryAt > now || !force && state.lastSuccess && now - state.lastSuccess < CHATGPT_REFRESH_MS) return;
+      const flight = this.query(key2, state, this.epoch);
+      state.flight = flight;
+      void flight.finally(() => {
+        if (state.flight === flight) state.flight = void 0;
+      });
+      return flight;
+    }
+    clearUnavailableCredits(key2, json, meters, started) {
+      if (key2 === "chatgpt:creditBalance" && !meters.length) this.clearCreditMeter(key2, started);
+      if (key2 !== "chatgpt:whamUsage" && key2 !== "chatgpt:codexUsage") return;
+      const usage = asRecord(json);
+      if (usage?.spend_control === null || asRecord(usage?.spend_control)?.individual_limit === null) {
+        this.clearCreditMeter("wham:memberLimit", started);
+      }
+      if (usage?.credits === null || asRecord(usage?.credits)?.balance === null && !meters.some((m) => m.key === "wham:credits")) {
+        this.clearCreditMeter("wham:credits", started);
+      }
+    }
+    clearCreditMeter(key2, started) {
+      if (!this.snapshot) return;
+      const meters = this.snapshot.meters.filter((m) => m.key !== key2 || (m.requestStartedAt ?? m.observedAt ?? 0) > started);
+      if (meters.length === this.snapshot.meters.length) return;
+      this.snapshot = { ...this.snapshot, meters };
+      this.publish(true);
     }
     refreshSubscriptions(force) {
       const key2 = "chatgpt:accountsCheck";
@@ -1344,24 +1444,29 @@
         response = { source: "ai-usage-floating-monitor", direction: "main-to-content", requestId: "failed", platform: "chatgpt", ok: false };
       }
       if (epoch !== this.epoch || this.disposed) return;
+      if (key2 === "chatgpt:creditBalance" && (this.states.get(key2) !== state || response.ok && response.scopeKey !== this.scope)) return;
       if (response.ok) {
         if (this.scope && !response.scopeKey) return;
         await this.adoptScope(response.scopeKey);
         if (epoch !== this.epoch || this.disposed || response.scopeKey && response.scopeKey !== this.scope) return;
         const observedAt = response.observedAt ?? this.now();
         const meters = this.stamp(normalizeChatGptEndpoint(key2, response.json), observedAt, response.requestStartedAt ?? started);
+        this.clearUnavailableCredits(key2, response.json, meters, response.requestStartedAt ?? started);
         if (meters.length || key2 === "chatgpt:conversationInit" && hasChatGptFeatureList(response.json)) {
           state.lastSuccess = observedAt;
           state.retryAt = 0;
           state.failures = 0;
           this.accept(meters, observedAt);
+          if (key2 === "chatgpt:accountsCheck" || key2 === "chatgpt:whamUsage") await this.refreshCredits();
           return;
         }
       }
       if (state.lastSuccess > started) return;
       state.failures++;
       const status = response.error?.status;
-      state.retryAt = this.now() + (status === 403 || status === 404 ? 3e5 : [6e4, 12e4, 3e5][Math.min(state.failures - 1, 2)]);
+      const denied = status === 403 || status === 404 || key2 === "chatgpt:creditBalance" && status === 401;
+      if (key2 === "chatgpt:creditBalance" && denied) this.clearCreditMeter(key2, started);
+      state.retryAt = this.now() + (denied ? 3e5 : [6e4, 12e4, 3e5][Math.min(state.failures - 1, 2)]);
       this.publish();
     }
     stamp(meters, observedAt, requestStartedAt) {
@@ -1399,7 +1504,7 @@
       if (!this.snapshot) this.snapshot = this.empty();
       const now = this.now();
       const meters = currentChatGptMeters(this.snapshot.meters).map((meter) => expireImageLimit(meter, now, this.snapshot.updatedAt)).filter((meter) => shouldRetainMeter(meter, now, this.snapshot.updatedAt));
-      const failed = [...this.states.values()].some((state) => state.failures > 0);
+      const failed = [...this.states].some(([key2, state]) => key2 !== "chatgpt:creditBalance" && state.failures > 0);
       this.snapshot = {
         ...this.snapshot,
         meters,
@@ -1883,6 +1988,7 @@
     "Tasks rate limit": "任务限额",
     "Code Review": "代码审查",
     Credits: "余额",
+    "My monthly limit": "我的月限额",
     "Credits (unlimited)": "余额（无限）",
     "Gemini 5h": "Gemini 5 小时",
     "Gemini weekly": "Gemini 每周",
@@ -2013,6 +2119,21 @@
       return typeof meter.remaining === "number" ? (language === "zh-CN" ? "剩余 " : "Remaining ") + gib(meter.remaining) + " GiB" : t(language, "meter.unknown");
     }
     if (meter.label === "Credits (unlimited)") return language === "zh-CN" ? "无限" : "Unlimited";
+    if (meter.rawKind === "credits" && typeof meter.remaining === "number") {
+      return t(language, "meter.remaining", { remaining: formatCreditAmount(language, meter.remaining) });
+    }
+    if (meter.rawKind === "chatgpt.member_limit") {
+      const amount2 = (value) => formatCreditAmount(language, value);
+      const unit = meter.unit === "usd" ? "USD" : language === "zh-CN" ? "积分" : "credits";
+      if (typeof meter.remaining === "number") {
+        const total = typeof meter.total === "number" ? ` / ${amount2(meter.total)}` : "";
+        return t(language, "meter.remaining", { remaining: `${amount2(meter.remaining)}${total} ${unit}` });
+      }
+      if (typeof meter.remainingPercent === "number") {
+        return t(language, "meter.remainingPercent", { percent: planPercent(meter.remainingPercent) });
+      }
+      if (typeof meter.total === "number") return `${amount2(meter.total)} ${unit}`;
+    }
     if (meter.rawKind === "chatgpt.subscription") {
       return formatSubscriptionRemainingLocalized(language, meter);
     }
@@ -2039,6 +2160,9 @@
       });
     }
     return t(language, "meter.unknown");
+  }
+  function formatCreditAmount(language, amount2) {
+    return amount2.toLocaleString(language, { maximumFractionDigits: 8 });
   }
   function formatSubscriptionRemainingLocalized(language, meter, now = Date.now()) {
     if (meter.workspace?.plan === "Free") return language === "zh-CN" ? "免费版" : "Free";
@@ -2079,6 +2203,8 @@
     return String(value).padStart(2, "0");
   }
   function formatMeterLabelLocalized(language, meter) {
+    if (meter.creditScope === "workspace") return language === "zh-CN" ? "工作空间额度" : "Workspace credits";
+    if (meter.creditScope === "personal") return language === "zh-CN" ? "个人积分" : "Personal credits";
     if (meter.workspace?.plan) {
       return meter.workspace.plan === "Free" ? "ChatGPT" : `ChatGPT ${meter.workspace.plan}`;
     }
@@ -3526,6 +3652,8 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
 .meter-label { min-width: 0; overflow-wrap: anywhere; white-space: normal; font-size: 13px; }
 .meter-value { text-align: right; font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .meter-top-detail { flex-direction: column; gap: 4px; }
+.credit-row { flex-wrap: wrap; gap: 3px 8px; }
+.credit-row .meter-value { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .meter-top-detail .meter-value { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .meter-bottom { flex-wrap: wrap; gap: 5px 8px; font-size: 12px; }
 .subscription-toggle {
@@ -4241,6 +4369,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
       if (meter.workspace) row.classList.add("subscription-row");
       const top = el("div", "meter-top");
       if (meter.rawKind === "muse.topup") top.classList.add("meter-top-detail");
+      if (meter.rawKind === "chatgpt.member_limit" || meter.rawKind === "credits") top.classList.add("credit-row");
       top.append(
         textEl(
           "div",
@@ -4314,7 +4443,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
         return formatSubscriptionExpiryLocalized(this.resolvedLanguage, meter);
       }
       const duration = formatResetLocalized(this.resolvedLanguage, meter);
-      return duration && isChatGptPlanWindow(meter) ? this.text("gpt.resetIn", { duration }) : duration;
+      return duration && (isChatGptPlanWindow(meter) || meter.key === "wham:memberLimit") ? this.text("gpt.resetIn", { duration }) : duration;
     }
     formatUsedPercentValue(meter) {
       if (typeof meter.usedPercent === "number") {
@@ -4357,7 +4486,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
     }
     chatGptMeters() {
       const meters = currentChatGptMeters(this.snapshot?.meters ?? []).filter(hasMeaningfulValue);
-      return meters.sort((a, b) => chatGptMeterPriority(a) - chatGptMeterPriority(b));
+      return visibleCreditRows(meters).sort((a, b) => chatGptMeterPriority(a) - chatGptMeterPriority(b));
     }
     backoffRemainingMs() {
       return Math.max(0, this.backoffUntil - Date.now());
@@ -4413,6 +4542,8 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
     if (label.includes("weekly window")) {
       return 41;
     }
+    if (meter.rawKind === "chatgpt.member_limit") return 43;
+    if (meter.rawKind === "chatgpt.reset_credits") return 44;
     if (label.includes("credits")) {
       return 42;
     }
@@ -4446,7 +4577,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--rb-blue); 
     const rawKind = meter.rawKind?.toLowerCase() ?? "";
     const label = meter.label.toLowerCase();
     if (rawKind === "chatgpt.library_storage") return "input";
-    if (rawKind === "chatgpt.reset_credits") return "codex";
+    if (rawKind === "chatgpt.reset_credits" || rawKind === "chatgpt.member_limit") return "codex";
     if (rawKind === "chatgpt.subscription") {
       return "subscription";
     }

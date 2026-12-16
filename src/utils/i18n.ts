@@ -194,6 +194,7 @@ const METER_LABELS_ZH: Record<string, string> = {
   "Tasks rate limit": "任务限额",
   "Code Review": "代码审查",
   Credits: "余额",
+  "My monthly limit": "我的月限额",
   "Credits (unlimited)": "余额（无限）",
   "Gemini 5h": "Gemini 5 小时",
   "Gemini weekly": "Gemini 每周",
@@ -371,6 +372,21 @@ export function formatMeterValueLocalized(
     return typeof meter.remaining === "number" ? (language === "zh-CN" ? "剩余 " : "Remaining ") + gib(meter.remaining) + " GiB" : t(language, "meter.unknown");
   }
   if (meter.label === "Credits (unlimited)") return language === "zh-CN" ? "无限" : "Unlimited";
+  if (meter.rawKind === "credits" && typeof meter.remaining === "number") {
+    return t(language, "meter.remaining", { remaining: formatCreditAmount(language, meter.remaining) });
+  }
+  if (meter.rawKind === "chatgpt.member_limit") {
+    const amount = (value: number) => formatCreditAmount(language, value);
+    const unit = meter.unit === "usd" ? "USD" : language === "zh-CN" ? "积分" : "credits";
+    if (typeof meter.remaining === "number") {
+      const total = typeof meter.total === "number" ? ` / ${amount(meter.total)}` : "";
+      return t(language, "meter.remaining", { remaining: `${amount(meter.remaining)}${total} ${unit}` });
+    }
+    if (typeof meter.remainingPercent === "number") {
+      return t(language, "meter.remainingPercent", { percent: planPercent(meter.remainingPercent) });
+    }
+    if (typeof meter.total === "number") return `${amount(meter.total)} ${unit}`;
+  }
   if (meter.rawKind === "chatgpt.subscription") {
     return formatSubscriptionRemainingLocalized(language, meter);
   }
@@ -397,6 +413,10 @@ export function formatMeterValueLocalized(
     });
   }
   return t(language, "meter.unknown");
+}
+
+function formatCreditAmount(language: ResolvedLanguage, amount: number): string {
+  return amount.toLocaleString(language, { maximumFractionDigits: 8 });
 }
 
 function formatSubscriptionRemainingLocalized(
@@ -443,6 +463,8 @@ export function formatMeterLabelLocalized(
   language: ResolvedLanguage,
   meter: UsageMeter
 ): string {
+  if (meter.creditScope === "workspace") return language === "zh-CN" ? "工作空间额度" : "Workspace credits";
+  if (meter.creditScope === "personal") return language === "zh-CN" ? "个人积分" : "Personal credits";
   if (meter.workspace?.plan) {
     return meter.workspace.plan === "Free" ? "ChatGPT" : `ChatGPT ${meter.workspace.plan}`;
   }

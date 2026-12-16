@@ -1,9 +1,11 @@
 import { CHATGPT_USAGE_ENDPOINTS, hasChatGptFeatureList, normalizeChatGptEndpoint } from "../platforms/chatgpt";
+import { activeCreditScope } from "../platforms/chatgptCredits";
 import { IMAGE_GENERATION_KEY, imageLimitMeter, imageSignal } from "../platforms/chatgptImage";
 import { expireImageLimit, mergeUsageSnapshots, shouldRetainMeter } from "../platforms/merge";
 import { CHATGPT_SUBSCRIPTION_REFRESH_MS, currentChatGptMeters, hasMeaningfulValue } from "../platforms/presentation";
 import type { BridgeResponse, EndpointKey, UsageEndpointFetcher, UsageMeter, UsageSnapshot } from "../platforms/types";
 import { sameUsageValues } from "./usagePolling";
+import { asRecord } from "../utils/safeJson";
 
 export const CHATGPT_REFRESH_MS = 30_000;
 export const CHATGPT_OPERATION_INTERVAL_MS = 5_000;
@@ -66,6 +68,8 @@ export class ChatGptUsageController {
     }
     const epoch = this.epoch;
     const queries: Promise<void>[] = [];
+    const credits = this.refreshCredits(reason === "manual");
+    if (credits) queries.push(credits);
     if (this.scope && (reason === "manual" || (reason === "poll" && !this.subscriptionTimer))) {
       const check = this.refreshSubscriptions(reason === "manual");
       if (check) queries.push(check);
@@ -100,6 +104,7 @@ export class ChatGptUsageController {
 
   async acceptIntercept(key: EndpointKey, json: unknown, observedAt: number, requestedAt = observedAt, scope?: string): Promise<void> {
     const epoch = this.epoch;
+    if (key === "chatgpt:creditBalance" && (!scope || (this.scope && this.scope !== scope))) return;
     if (this.scope && !scope) return;
     await this.adoptScope(scope);
     if (this.disposed || epoch !== this.epoch || (scope && scope !== this.scope)) return;
@@ -121,12 +126,51 @@ export class ChatGptUsageController {
       return;
     }
     const meters = this.stamp(normalizeChatGptEndpoint(key, json, "intercepted"), observedAt, requestedAt);
+    this.clearUnavailableCredits(key, json, meters, requestedAt);
     if (!meters.length && !(key === "chatgpt:conversationInit" && hasChatGptFeatureList(json))) return;
     const state = this.state(key);
     state.lastSuccess = Math.max(state.lastSuccess, observedAt);
     state.retryAt = 0;
     state.failures = 0;
     this.accept(meters, observedAt);
+    if (key === "chatgpt:accountsCheck" || key === "chatgpt:whamUsage" || key === "chatgpt:codexUsage") {
+      await this.refreshCredits();
+    }
+  }
+
+  private refreshCredits(force = false): Promise<void> | undefined {
+    if (!this.scope || activeCreditScope(this.snapshot?.meters ?? []) !== "workspace") return;
+    const key = "chatgpt:creditBalance";
+    const state = this.state(key);
+    if (state.flight) return state.flight;
+    const now = this.now();
+    if (state.retryAt > now || (!force && state.lastSuccess && now - state.lastSuccess < CHATGPT_REFRESH_MS)) return;
+    const flight = this.query(key, state, this.epoch);
+    state.flight = flight;
+    void flight.finally(() => { if (state.flight === flight) state.flight = undefined; });
+    return flight;
+  }
+
+  private clearUnavailableCredits(key: EndpointKey, json: unknown, meters: UsageMeter[], started: number): void {
+    if (key === "chatgpt:creditBalance" && !meters.length) this.clearCreditMeter(key, started);
+    if (key !== "chatgpt:whamUsage" && key !== "chatgpt:codexUsage") return;
+    // Some usage responses omit whole sections. Only an explicit removal clears them.
+    const usage = asRecord(json);
+    if (usage?.spend_control === null || asRecord(usage?.spend_control)?.individual_limit === null) {
+      this.clearCreditMeter("wham:memberLimit", started);
+    }
+    if (usage?.credits === null || asRecord(usage?.credits)?.balance === null && !meters.some((m) => m.key === "wham:credits")) {
+      this.clearCreditMeter("wham:credits", started);
+    }
+  }
+
+  private clearCreditMeter(key: string, started: number): void {
+    if (!this.snapshot) return;
+    const meters = this.snapshot.meters.filter((m) => m.key !== key ||
+      (m.requestStartedAt ?? m.observedAt ?? 0) > started);
+    if (meters.length === this.snapshot.meters.length) return;
+    this.snapshot = { ...this.snapshot, meters };
+    this.publish(true);
   }
 
   private refreshSubscriptions(force: boolean): Promise<void> | undefined {
@@ -185,17 +229,21 @@ export class ChatGptUsageController {
     try { response = await this.options.fetcher(key); }
     catch { response = { source: "ai-usage-floating-monitor", direction: "main-to-content", requestId: "failed", platform: "chatgpt", ok: false }; }
     if (epoch !== this.epoch || this.disposed) return;
+    if (key === "chatgpt:creditBalance" && (this.states.get(key) !== state ||
+        (response.ok && response.scopeKey !== this.scope))) return;
     if (response.ok) {
       if (this.scope && !response.scopeKey) return;
       await this.adoptScope(response.scopeKey);
       if (epoch !== this.epoch || this.disposed || (response.scopeKey && response.scopeKey !== this.scope)) return;
       const observedAt = response.observedAt ?? this.now();
       const meters = this.stamp(normalizeChatGptEndpoint(key, response.json), observedAt, response.requestStartedAt ?? started);
+      this.clearUnavailableCredits(key, response.json, meters, response.requestStartedAt ?? started);
       if (meters.length || (key === "chatgpt:conversationInit" && hasChatGptFeatureList(response.json))) {
         state.lastSuccess = observedAt;
         state.retryAt = 0;
         state.failures = 0;
         this.accept(meters, observedAt);
+        if (key === "chatgpt:accountsCheck" || key === "chatgpt:whamUsage") await this.refreshCredits();
         return;
       }
     }
@@ -203,7 +251,9 @@ export class ChatGptUsageController {
     if (state.lastSuccess > started) return;
     state.failures++;
     const status = response.error?.status;
-    state.retryAt = this.now() + (status === 403 || status === 404 ? 300_000 :
+    const denied = status === 403 || status === 404 || (key === "chatgpt:creditBalance" && status === 401);
+    if (key === "chatgpt:creditBalance" && denied) this.clearCreditMeter(key, started);
+    state.retryAt = this.now() + (denied ? 300_000 :
       [60_000, 120_000, 300_000][Math.min(state.failures - 1, 2)]);
     this.publish();
   }
@@ -241,7 +291,7 @@ export class ChatGptUsageController {
     const meters = currentChatGptMeters(this.snapshot.meters)
       .map((meter) => expireImageLimit(meter, now, this.snapshot!.updatedAt))
       .filter((meter) => shouldRetainMeter(meter, now, this.snapshot!.updatedAt));
-    const failed = [...this.states.values()].some((state) => state.failures > 0);
+    const failed = [...this.states].some(([key, state]) => key !== "chatgpt:creditBalance" && state.failures > 0);
     this.snapshot = { ...this.snapshot, meters,
       status: meters.length ? failed || meters.some((meter) => meter.quotaState === "blocked") ? "partial" : "ok" : failed ? "error" : "unknown",
       errorMessage: failed ? meters.length ? "部分查询失败，保留上次数据" : "暂时无法获取额度" : undefined };

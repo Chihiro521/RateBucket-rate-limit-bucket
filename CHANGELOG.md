@@ -2,6 +2,7 @@
 
 ## v0.1.9
 
+- Updated the v0.1.9 package to show the selected ChatGPT workspace's credit balance, personal credits and the member's monthly spending limit separately. A zero balance leaves the plan indicators unchanged.
 - Show ChatGPT and Codex plan usage together. The chip displays both five-hour and weekly percentages when available, or just the weekly percentage on plans with a single weekly limit.
 - Highlight windows with 5% or less remaining and keep small positive balances distinct from zero. Show each window's own reset countdown in the panel.
 - Remove the legacy image count, including cached readings. Keep explicit image-limit notices and recovery estimates until a successful image result clears them.

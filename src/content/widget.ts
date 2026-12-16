@@ -19,6 +19,7 @@ import {
   type TextKey
 } from "../utils/i18n";
 import { reconcileChildren } from "./reconcileDom";
+import { visibleCreditRows } from "../platforms/chatgptCredits";
 import {
   hasMeaningfulValue, isAlertMeter, isChatGptPlanWindow, currentChatGptMeters, meterProgress, chatGptPrimaryMeter,
   CHATGPT_SUBSCRIPTION_REFRESH_MS, STALE_METER_MS
@@ -774,6 +775,7 @@ export class UsageWidget {
     if (meter.workspace) row.classList.add("subscription-row");
     const top = el("div", "meter-top");
     if (meter.rawKind === "muse.topup") top.classList.add("meter-top-detail");
+    if (meter.rawKind === "chatgpt.member_limit" || meter.rawKind === "credits") top.classList.add("credit-row");
     top.append(
       textEl(
         "div",
@@ -844,7 +846,8 @@ export class UsageWidget {
       return formatSubscriptionExpiryLocalized(this.resolvedLanguage, meter);
     }
     const duration = formatResetLocalized(this.resolvedLanguage, meter);
-    return duration && isChatGptPlanWindow(meter) ? this.text("gpt.resetIn", { duration }) : duration;
+    return duration && (isChatGptPlanWindow(meter) || meter.key === "wham:memberLimit")
+      ? this.text("gpt.resetIn", { duration }) : duration;
   }
 
   private formatUsedPercentValue(meter: UsageMeter): string {
@@ -899,7 +902,7 @@ export class UsageWidget {
 
   private chatGptMeters(): UsageMeter[] {
     const meters = currentChatGptMeters(this.snapshot?.meters ?? []).filter(hasMeaningfulValue);
-    return meters.sort((a, b) => chatGptMeterPriority(a) - chatGptMeterPriority(b));
+    return visibleCreditRows(meters).sort((a, b) => chatGptMeterPriority(a) - chatGptMeterPriority(b));
   }
 
   private backoffRemainingMs(): number {
@@ -974,6 +977,8 @@ function chatGptMeterPriority(meter: UsageMeter): number {
   if (label.includes("weekly window")) {
     return 41;
   }
+  if (meter.rawKind === "chatgpt.member_limit") return 43;
+  if (meter.rawKind === "chatgpt.reset_credits") return 44;
   if (label.includes("credits")) {
     return 42;
   }
@@ -1013,7 +1018,7 @@ function chatGptMeterSection(meter: UsageMeter): GptSectionKey {
   const label = meter.label.toLowerCase();
 
   if (rawKind === "chatgpt.library_storage") return "input";
-  if (rawKind === "chatgpt.reset_credits") return "codex";
+  if (rawKind === "chatgpt.reset_credits" || rawKind === "chatgpt.member_limit") return "codex";
   if (rawKind === "chatgpt.subscription") {
     return "subscription";
   }

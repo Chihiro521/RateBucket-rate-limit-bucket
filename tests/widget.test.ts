@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UsageWidget } from "../src/content/widget";
-import { normalizeChatGptAccountsCheck, normalizeChatGptWhamUsage } from "../src/platforms/chatgpt";
+import { normalizeChatGptAccountsCheck, normalizeChatGptEndpoint, normalizeChatGptWhamUsage } from "../src/platforms/chatgpt";
 import type { PlatformId, UsageSnapshot } from "../src/platforms/types";
 import { museSnapshotFromResult, parseMuseSubscriptionJson } from "../src/platforms/muse";
 import { MUSE_RESPONSE } from "./museFixture";
@@ -34,6 +34,25 @@ beforeEach(() => {
 afterEach(() => { widgets.forEach((widget) => widget.destroy()); document.documentElement.querySelectorAll("#ai-usage-floating-monitor").forEach((node) => node.remove()); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("existing widget experience", () => {
+  it("shows one workspace balance alongside my own monthly limit and switches to personal credits", () => {
+    const { widget, root } = mount();
+    const meters = normalizeChatGptWhamUsage({ plan_type: "team", credits: { balance: "0" },
+      spend_control: { individual_limit: { limit: 1000, used: 375, remaining_percent: 62.5, reset_at: Date.now() + 3600_000 } } });
+    const balance = normalizeChatGptEndpoint("chatgpt:creditBalance", { balance: "2,869" });
+    const resets = normalizeChatGptWhamUsage({ rate_limit_reset_credits: { available_count: 2 } });
+    widget.setSnapshot({ ...snapshot("chatgpt"), meters: [...resets, ...meters, ...balance] }); flush();
+    const rows = () => Array.from(root.querySelectorAll(".meter-top"), (row) => row.textContent);
+    expect(rows()).toEqual(["工作空间额度剩余 2,869", "我的月限额剩余 625 / 1,000 积分", "可用重置次数剩余 2"]);
+    expect(root.textContent).toContain("1小时后重置");
+    expect(root.querySelectorAll(".bar")).toHaveLength(0);
+    widget.setLanguageMode("en"); flush();
+    expect(rows()).toEqual(["Workspace creditsRemaining 2,869", "My monthly limitRemaining 625 / 1,000 credits", "Available resetsRemaining 2"]);
+    widget.setLanguageMode("zh-CN");
+    widget.setSnapshot({ ...snapshot("chatgpt"), scopeKey: "home", meters:
+      normalizeChatGptWhamUsage({ plan_type: "plus", credits: { balance: "0" } }) }); flush();
+    expect(rows()).toEqual(["个人积分剩余 0"]);
+  });
+
   it("shows both plan percentages ahead of separate limits, then only the returned weekly window", () => {
     const { widget, root } = mount();
     const meters = normalizeChatGptWhamUsage({ plan_type: "plus", rate_limit: {

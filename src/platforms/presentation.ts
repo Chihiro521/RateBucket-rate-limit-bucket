@@ -14,7 +14,7 @@ export function isChatPassPath(path: string): boolean {
 export function currentChatGptMeters(meters: UsageMeter[]): UsageMeter[] {
   const current: UsageMeter[] = [];
   for (const meter of meters) {
-    if (isChatPassPath(meter.key)) continue;
+    if (isChatPassPath(meter.key) || meter.key === "wham:root.spend_control.individual_limit") continue;
     if (meter.key !== IMAGE_GENERATION_KEY || meter.rawKind === "chatgpt.image_recovery") {
       current.push(meter);
     } else if (meter.quotaState === "blocked" || meter.rawKind === "blocked_features") {
