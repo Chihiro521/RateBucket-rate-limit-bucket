@@ -1,4 +1,7 @@
 import { migrateRetiredFeatures } from "../storage/migrations";
+import {
+  COMPANION_KEY, COMPANION_MESSAGE, companionQueue, isCompanionCommand, type CompanionResult
+} from "../storage/companion";
 
 const PERPLEXITY_URL_PATTERN = /^https:\/\/(?:www\.)?perplexity\.ai\//;
 const PERPLEXITY_MATCHES = [
@@ -20,7 +23,13 @@ let perplexitySetupQueue = Promise.resolve();
 
 type BackgroundRequest = {
   type?: string;
+  command?: unknown;
 };
+
+const handleCompanion = companionQueue(
+  async () => (await chrome.storage.local.get(COMPANION_KEY))[COMPANION_KEY],
+  async next => { await chrome.storage.local.set({ [COMPANION_KEY]: next }); }
+);
 
 queuePerplexityCometFallback("serviceWorkerStart");
 
@@ -55,8 +64,19 @@ chrome.runtime.onMessage.addListener(
   (
     message: BackgroundRequest,
     sender: chrome.runtime.MessageSender,
-    sendResponse: (response: { ok: boolean; error?: string;  }) => void
+    sendResponse: (response: { ok: boolean; error?: string; result?: CompanionResult }) => void
   ) => {
+    if (message?.type === COMPANION_MESSAGE) {
+      if (sender.id !== chrome.runtime.id || !sender.tab || !isCompanionCommand(message.command)) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      void handleCompanion(message.command).then(
+        result => sendResponse({ ok: true, result }),
+        () => sendResponse({ ok: false })
+      );
+      return true;
+    }
     if (message?.type !== "AI_USAGE_INJECT_MAIN_WORLD") {
       return false;
     }

@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.0
+
+- Hover over the chip or focus it with the keyboard to see quota windows and reset times without another request. Drag the readout to dock it at any edge.
+- Pin groups in your preferred order, collapse them to summaries and jump to warnings. Layouts stay local to each site, with separate layouts for ChatGPT accounts and workspaces.
+- Distinguish previous ChatGPT readings from refreshed values when only some requests succeed. Wait for a fresh reading before indicating a reset.
+- Bring Chihiro to life with 31 actions and expressions. She peeks around the side of the panel, holds its top edge or appears in the title as space allows.
+- Share progress across all seven sites in the same browser profile. Unlock five interactions starting with a high five. Choose an activity level or turn off animations and messages independently.
+- Update the interactive website demo and document the local preferences and progress records. Browser permissions are unchanged.
+
 ## v0.1.9
 
 - Updated the v0.1.9 package to show the selected ChatGPT workspace's credit balance, personal credits and the member's monthly spending limit separately. A zero balance leaves the plan indicators unchanged.

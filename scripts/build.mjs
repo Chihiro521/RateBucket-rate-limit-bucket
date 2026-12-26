@@ -2,6 +2,7 @@ import { mkdir, rm, copyFile, cp } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { build } from "vite";
+import { copyGestures } from "./companion-assets.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
@@ -69,6 +70,7 @@ const chihiroAssetFiles = [
   "vine-wallpaper.png"
 ];
 await mkdir(chihiroAssetDist, { recursive: true });
+await copyGestures(root, chihiroAssetDist);
 for (const fileName of chihiroAssetFiles) {
   await copyFile(
     path.join(chihiroAssetSource, fileName),

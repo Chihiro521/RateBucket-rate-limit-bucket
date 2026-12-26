@@ -14,9 +14,14 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 function setup(fetcher: (key: EndpointKey) => Promise<BridgeResponse>) {
   let now = 1_700_000_000_000;
   let latest: UsageSnapshot | null = null;
+  let previousKeys: string[] = [];
   const readCache = vi.fn(async (_scope: string): Promise<UsageSnapshot | null> => null), writeCache = vi.fn(async () => undefined);
-  const controller = new ChatGptUsageController({ fetcher, now: () => now, onSnapshot: (s) => { latest = s; }, onLoading: vi.fn(), readCache, writeCache });
-  return { controller, latest: () => latest, advance: (n: number) => { now += n; }, readCache, writeCache };
+  const controller = new ChatGptUsageController({
+    fetcher, now: () => now,
+    onSnapshot: (s, keys = []) => { latest = s; previousKeys = keys; },
+    onLoading: vi.fn(), readCache, writeCache
+  });
+  return { controller, latest: () => latest, previousKeys: () => previousKeys, advance: (n: number) => { now += n; }, readCache, writeCache };
 }
 
 describe("ChatGPT refresh controller", () => {
@@ -290,10 +295,83 @@ describe("ChatGPT refresh controller", () => {
     const old = s.latest()!.meters.find((m) => m.key === "wham:primary_window")!.observedAt;
     fail = true; s.advance(30_000); await s.controller.refresh();
     expect(s.latest()!.meters.find((m) => m.key === "wham:primary_window")!.observedAt).toBe(old);
+    expect(s.previousKeys()).toEqual(["wham:primary_window"]);
     s.advance(30_000); await s.controller.refresh();
     expect(fetcher.mock.calls.filter(([key]) => key === "chatgpt:whamUsage")).toHaveLength(2);
     expect(fetcher.mock.calls.filter(([key]) => key === "chatgpt:conversationInit")).toHaveLength(3);
   });
+  it("only flags readings for the failed source, clearing the flag on recovery", async () => {
+    let fail = false;
+    const s = setup(async (key) => fail && key === "chatgpt:conversationInit"
+      ? { ...response(key), ok: false } : response(key));
+    await s.controller.refresh("startup");
+    const now = 1_700_000_000_000;
+    await s.controller.acceptIntercept("chatgpt:imageGeneration", {
+      kind: "daily_limit", evidence: "assistant", cooldownSeconds: 7200
+    }, now + 1, undefined, "scope-a");
+    fail = true;
+    s.advance(30_000);
+    await s.controller.refresh();
+    expect(s.previousKeys()).toEqual(["limits_progress:deep_research"]);
+    expect(s.latest()?.meters.some((m) => m.imageLimit)).toBe(true);
+    await s.controller.acceptIntercept("chatgpt:conversationInit", data("chatgpt:conversationInit"), now + 31_000, undefined, "scope-a");
+    expect(s.previousKeys()).toEqual([]);
+    expect(s.latest()?.errorMessage).toBeUndefined();
+    s.controller.destroy();
+  });
+
+  it("marks a cached window on first failure without postponing checks after a separate Codex reading", async () => {
+    const now = 1_700_000_000_000;
+    const fetcher = vi.fn(async (key: EndpointKey) => key === "chatgpt:whamUsage" ? { ...response(key), ok: false } : response(key));
+    const s = setup(fetcher);
+    s.readCache.mockResolvedValue({
+      platform: "chatgpt", scopeKey: "scope-a", updatedAt: now - 1_000, status: "ok", source: "api",
+      meters: [{ key: "wham:primary_window", label: "Primary window", source: "api", confidence: "high",
+        remainingPercent: 20, observedAt: now - 1_000 }]
+    });
+    await s.controller.acceptIntercept("chatgpt:libraryStorage", data("chatgpt:libraryStorage"), now, undefined, "scope-a");
+    await s.controller.refresh("startup");
+    expect(s.previousKeys()).toEqual(["wham:primary_window"]);
+    s.advance(55_000);
+    await s.controller.acceptIntercept("chatgpt:codexUsage", data("chatgpt:whamUsage"), now + 55_000, undefined, "scope-a");
+    expect(s.previousKeys()).toEqual([]);
+    s.advance(5_000);
+    await s.controller.refresh();
+    expect(fetcher.mock.calls.filter(([key]) => key === "chatgpt:whamUsage")).toHaveLength(2);
+    s.controller.destroy();
+  });
+
+  it("ignores late plan, feature and library requests across an implicit workspace change", async () => {
+    const slow = deferred<void>();
+    const s = setup(async (key) => { await slow.promise; return response(key); });
+    const now = 1_700_000_000_000;
+    await s.controller.acceptIntercept("chatgpt:whamUsage", data("chatgpt:whamUsage"), now, undefined, "scope-a");
+    const active = s.controller.refresh("operation");
+    await s.controller.acceptIntercept("chatgpt:libraryStorage", data("chatgpt:libraryStorage"), now + 100, undefined, "scope-b");
+    slow.resolve();
+    await active;
+    await s.controller.acceptIntercept("chatgpt:whamUsage", data("chatgpt:whamUsage"), now + 200, now + 10, "scope-a");
+    expect(s.latest()?.scopeKey).toBe("scope-b");
+    expect(s.latest()?.meters.map((m) => m.key)).toEqual(["chatgpt:libraryStorage"]);
+    expect(s.readCache.mock.calls.map(([key]) => key)).toEqual(["scope-a", "scope-b"]);
+    s.controller.destroy();
+  });
+
+  it("discards the first home cache when a round trip returns to the same scope", async () => {
+    const s = setup(async (key) => response(key));
+    const slow = deferred<UsageSnapshot | null>();
+    const now = 1_700_000_000_000;
+    s.readCache.mockImplementationOnce(() => slow.promise);
+    const old = s.controller.acceptIntercept("chatgpt:whamUsage", data("chatgpt:whamUsage"), now, undefined, "home");
+    await s.controller.acceptIntercept("chatgpt:whamUsage", data("chatgpt:whamUsage"), now + 1, undefined, "team");
+    await s.controller.acceptIntercept("chatgpt:libraryStorage", data("chatgpt:libraryStorage"), now + 2, undefined, "home");
+    slow.resolve({ platform: "chatgpt", scopeKey: "home", meters: [], status: "unknown", source: "unknown", updatedAt: now });
+    await old;
+    expect(s.latest()?.scopeKey).toBe("home");
+    expect(s.latest()?.meters.map((m) => m.key)).toEqual(["chatgpt:libraryStorage"]);
+    s.controller.destroy();
+  });
+
   it("a passive feature update does not postpone unrelated plan quota checks", async () => {
     const fetcher = vi.fn(async (key: EndpointKey) => response(key)); const s = setup(fetcher);
     await s.controller.refresh("startup"); s.advance(25_000);

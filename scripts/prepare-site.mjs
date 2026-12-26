@@ -1,6 +1,7 @@
 import { copyFile, mkdir, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { copyGestures } from "./companion-assets.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const publicRoot = path.join(root, ".site-public");
@@ -13,6 +14,7 @@ const artwork = [
 ];
 
 await mkdir(artRoot, { recursive: true });
+await copyGestures(root, artRoot);
 for (const filename of artwork) {
   await copyFile(path.join(root, "assets", "little-chihiro", filename), path.join(artRoot, filename));
 }

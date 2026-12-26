@@ -1,0 +1,145 @@
+:root {
+  color-scheme: light;
+  --bg: #f3f1eb; --paper: #fffdf8; --ink: #21364c; --muted: #6b716f;
+  --line: #ded9ce; --gold: #ad7937; --accent: #f3d69d;
+  --selected: #263e57; --selected-ink: #fff9ee; --hover: #f4eee1;
+  --sky: #fcfaf4; --glow: #fffcf4; --stars: #c89751;
+}
+:root[data-night] {
+  color-scheme: dark;
+  --bg: #121e2d; --paper: #1e3043; --ink: #fff5df; --muted: #c2cdd7;
+  --line: #3e5266; --gold: #dcb277; --accent: #8b6739;
+  --selected: #fae6bd; --selected-ink: #1c3046; --hover: #30465b;
+  --sky: #18273a; --glow: #32465c; --stars: #f0d39b;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; min-height: 100svh; display: grid; place-items: center; color: var(--ink); background: var(--bg); font: 15px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex: none }
+button { color: inherit; font: inherit; border: 0; border-radius: 9px; background: none; padding: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 9px; touch-action: manipulation }
+button:hover { background: var(--hover) }
+button:focus-visible, input:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px }
+button:active { transform: translateY(1px) }
+main { width: min(1080px,100%); min-width: 0; padding: clamp(14px,3.8vw,44px) }
+header, .brand, .seal, .transport, .zoom, .caption, .kicker { display: flex; align-items: center }
+header { gap: 22px; margin-bottom: 23px }
+.brand { gap: 10px; font: bold 24px/1.2 Georgia,serif; letter-spacing: -0.6px }
+.seal { background: #25394f; border-radius: 50%; width: 32px; height: 32px; color: #edc684; justify-content: center; border: 1px solid #2f4256; box-shadow: inset 0 0 0 3px #25394f, inset 0 0 0 4px #e9ca8d99 }
+.seal svg { width: 16px; height: 16px }
+.rule { flex: 1; height: 1px; background-color: var(--line) }
+#night { width: 34px; height: 34px; border: 1px solid var(--line); border-radius: 50% }
+.layout { display: grid; grid-template-columns: minmax(0,1fr) 303px; border: 1px solid var(--line); border-radius: 22px; overflow: hidden; box-shadow: 0 20px 45px #2b2c3310; background-color: var(--paper) }
+.stage { min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line) }
+.scene { isolation: isolate; position: relative; overflow: hidden; display: grid; flex: 1; min-height: 456px; place-items: center; background: radial-gradient(ellipse 60% 70% at 50% 48%,var(--glow),transparent),var(--sky); user-select: none }
+.scene::before { content: ""; inset: 0; z-index: -2; position: absolute; background: radial-gradient(var(--stars) 0.9px,transparent 1px) 0 0 / 20px 20px; opacity: .18; mask-image: radial-gradient(farthest-side,#0000,#0008 90%,#000) }
+.sky { position: absolute; inset: 0; z-index: -1; pointer-events: none }
+.sky svg { position: absolute; color: var(--stars); opacity: .6 }
+.sky svg:first-child { top: 24%; left: 18%; width: 19px; height: 19px }
+.sky svg:nth-child(2) { top: 20%; left: 21%; width: 8px; height: 8px }
+.sky svg:nth-child(3) { top: 34%; right: 16%; width: 14px; height: 14px }
+.sky svg:last-child { top: 37%; right: 20%; width: 8px; height: 8px }
+.zoom { position: absolute; top: 18px; right: 20px; background: var(--paper); border: 1px solid var(--line); border-radius: 25px; padding: 3px; z-index: 2 }
+.zoom button { border-radius: 20px; font-size: 12px; padding: 5px 14px; color: var(--muted) }
+.zoom [aria-pressed=true], .solid, #actions [aria-pressed=true] { background: var(--selected); color: var(--selected-ink); border-color: var(--selected) }
+.solid:hover { opacity: .9; background: var(--selected) }
+.position { position: absolute; left: 50%; top: 52%; transform: translate(-50%,-50%) }
+.scene { container-type: inline-size }
+.scene[data-closeup] .position { visibility: hidden }
+#portrait { position: absolute; height: min(calc(100% - 110px),92cqw); width: auto; top: 51%; transform: translateY(-50%); mask-image: linear-gradient(#000 81%, transparent 100%); filter: drop-shadow(0 12px 15px #57443420) }
+[data-sleeves] #portrait { height: min(calc(100% - 82px),85cqw); mask-image: linear-gradient(#000 91%, transparent 100%) }
+#chip { display: block; width: max-content; transform-origin: 50% 50% }
+.caption { position: absolute; bottom: 18px; font-size: 14px; font-weight: 600; letter-spacing: 1px; gap: 10px; pointer-events: none }
+.caption svg { width: 11px; height: 11px; color: var(--gold) }
+#formula { font: 600 13px/1.5 Consolas,monospace; letter-spacing: 0; color: var(--gold); white-space: nowrap }
+.transport { border-top: 1px solid var(--line); padding: 16px 25px; gap: 14px; font-variant-numeric: tabular-nums }
+.transport button { width: 34px; height: 34px; font-weight: 650; font-size: 14px; flex: none }
+.transport .solid { width: 40px; height: 40px; border-radius: 50% }
+.transport input { appearance: none; width: 100%; flex: 1; min-width: 42px; margin: 0; height: 24px; background: transparent; cursor: pointer }
+.transport input::-webkit-slider-runnable-track { height: 4px; border-radius: 5px; background: linear-gradient(to right,var(--gold) var(--played,0%),var(--line) var(--played,0%)) }
+.transport input::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; background: var(--gold); border-radius: 50%; margin-top: -4px }
+.transport output { font-size: 13px; color: var(--muted); min-width: 34px; text-align: right }
+.transport [aria-pressed=true] { background: var(--hover); color: var(--gold) }
+aside { padding: 23px 25px 22px; display: flex; flex-direction: column }
+.kicker { font-size: 12px; font-weight: 650; letter-spacing: 3px; color: var(--gold); gap: 8px }
+.kicker::before { content: ""; width: 22px; height: 1px; background: var(--gold) }
+h1 { font-size: 32px; letter-spacing: 3px; margin: 6px 0 0; line-height: 1.36 }
+#hint { font-size: 13px; color: var(--muted); line-height: 1.75; margin: 8px 0 12px }
+#activity { display: flex; align-items: center; justify-content: stretch; padding: 3px; border: 1px solid var(--line); border-radius: 20px; background: var(--hover) }
+#habit { color: var(--ink); font-size: 13px; margin: 7px 0 10px; text-align: center }
+#activity button { flex: 1; color: var(--muted); padding: 4px; font-size: 13px; border-radius: 19px }
+#activity button[aria-pressed=true] { background: var(--paper); color: var(--ink); box-shadow: 0 1px 4px #1e304328; font-weight: 650 }
+#activity button[aria-pressed=true]::before { content: "✦"; margin-right: 5px; font-size: 10px; color: var(--gold) }
+.scene { touch-action: pan-y pinch-zoom; -webkit-tap-highlight-color: transparent }
+.group { display: flex; border-bottom: 1px solid var(--line); margin-bottom: 11px }
+.group button { flex: auto; gap: 4px; font-size: 13px; color: var(--muted); padding: 4px 0 7px; border-radius: 5px 5px 0 0; white-space: nowrap }
+.group button[aria-pressed=true] { color: var(--ink); font-weight: 650; box-shadow: 0 2px var(--gold) }
+.group small { font: 12px/1 Georgia,serif; color: var(--gold) }
+#actions, .portraits { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 6px; flex: 1; min-height: 322px }
+#actions button { border: 1px solid var(--line); padding: 5px 2px; font-size: 14px; min-height: 35px; gap: 8px; letter-spacing: .5px }
+.portraits button { background-color: var(--sky); border: 1px solid var(--line); font-size: 12px; flex-direction: column; gap: 0; padding: 0 0 3px; line-height: 1.4; min-height: 76px; position: relative }
+.portraits canvas { width: 68px; height: 54px; pointer-events: none; mask-image: linear-gradient(#000 89%, transparent) }
+.portraits [aria-pressed=true] { background: var(--hover); border-color: var(--gold); font-weight: 650; color: var(--ink) }
+.portraits [aria-pressed=true]::after { content: "✦"; position: absolute; top: 4px; right: 8px; color: var(--gold); font-size: 14px }
+.portraits button:hover { border-color: var(--gold) }
+#actions svg { width: 17px; height: 17px; stroke-width: 1.65; color: var(--gold) }
+#actions [aria-pressed=true] svg { color: var(--accent) }
+.tours { display: flex; gap: 8px; margin-top: 14px }
+.tours button { flex: 1; gap: 6px; padding: 11px 2px; background: var(--hover); font-size: 14px; font-weight: 600; border: 1px solid transparent }
+.tours [aria-pressed=true], .tours button:hover { border-color: var(--gold) }
+#levelTour svg { width: 13px }
+footer { font-size: 12px; color: var(--muted); text-align: center; margin-top: 19px }
+footer span { color: var(--gold) }
+@media (max-width: 805px) {
+  .layout { grid-template-columns: minmax(0,1fr) 264px }
+  aside { padding: 20px 17px }
+  #hint { font-size: 12px }
+  .transport { padding: 12px 16px; gap: 9px }
+}
+@media (min-width: 681px) and (max-height: 820px) {
+  main { padding-block: 12px }
+  header { margin-bottom: 12px }
+  footer { margin-top: 10px }
+  aside { padding-block: 16px }
+  .transport { padding-block: 12px }
+}
+@media (max-width: 680px) {
+  body { display: block }
+  main { padding: 9px 12px 15px }
+  header { margin: 0 3px 9px }
+  .brand { font-size: 21px }
+  .layout { display: block; border-radius: 17px }
+  .stage { border-right: none; border-bottom: 1px solid var(--line) }
+  .scene { min-height: clamp(279px,min(82vw,35svh),400px) }
+  .zoom { top: 10px; right: 10px }
+  .zoom button { padding: 4px 10px; font-size: 11px }
+  .caption { bottom: 9px; font-size: 12px }
+  .transport { padding: 9px 13px; gap: 8px }
+  .transport .solid { width: 35px; height: 35px }
+  aside { padding: 12px 15px }
+  .intro { display: flex; flex-direction: row-reverse; justify-content: start; gap: 14px }
+  h1 { font-size: 22px; margin: 0 }
+  #hint { margin: 5px 0 9px; line-height: 1.65 }
+  #hint br { display: none }
+  #actions, .portraits { grid-template-columns: repeat(4,minmax(0,1fr)); min-height: 0 }
+  #portrait { height: min(calc(100% - 77px),92cqw); top: 52% }
+  #actions button { gap: 5px; font-size: 13px }
+  .tours { margin-top: 9px }
+  .tours button { padding-block: 9px }
+  .group { margin-bottom: 8px }
+  footer { font-size: 11px }
+}
+@media (max-width: 434px) {
+  #actions svg { display: none }
+  #actions button { min-height: 39px; letter-spacing: 0 }
+  .portraits [aria-pressed=true]::after { right: 4px; font-size: 11px }
+  #habit { margin-block: 6px 8px }
+}
+@media (max-width: 367px) {
+  #hint br { display: block }
+  .portraits canvas { width: 58px; height: 46px }
+  .portraits button { min-height: 68px; font-size: 11px }
+  .zoom button { padding-inline: 8px }
+  #actions button { font-size: 12px }
+  aside { padding: 11px }
+  .transport { gap: 5px }
+}

@@ -90,7 +90,7 @@
 <body>
 
   <h1>RateBucket Privacy Policy</h1>
-  <p class="effective-date">Effective Date: 2026-10-13</p>
+  <p class="effective-date">Effective Date: 2026-12-26</p>
 
   <div class="highlight">
     <strong>Key principle:</strong> All data is processed locally. There is no backend server, no analytics, and no telemetry.
@@ -119,17 +119,29 @@
   <h3>2. User Preferences</h3>
   <table>
     <tr><th>Aspect</th><th>Detail</th></tr>
-    <tr><td><strong>What</strong></td><td>Language preference (<code>"en"</code> or <code>"zh-CN"</code>)</td></tr>
+    <tr><td><strong>What</strong></td><td>Language (automatic, English or Simplified Chinese), ordered identifiers of pinned groups, collapsed group identifiers, and the hover and interface motion settings.</td></tr>
+    <tr><td><strong>Scope</strong></td><td>Language applies across sites. Each platform has its own panel preferences. For ChatGPT, the extension uses the existing hashed account and workspace scope to separate layouts. Changes stay in memory until the identity is known. Layout records omit workspace names.</td></tr>
+    <tr><td><strong>Retention</strong></td><td>Preferences persist until changed, extension storage is cleared, or the extension is removed. Reset layout clears pins and collapsed groups for the current scope.</td></tr>
     <tr><td><strong>Storage</strong></td><td><code>chrome.storage.local</code></td></tr>
     <tr><td><strong>Shared</strong></td><td><strong>Never</strong></td></tr>
   </table>
 
-  <h3>4. Local Estimation Counters</h3>
+  <h3>3. Local Estimation Counters</h3>
   <table>
     <tr><th>Aspect</th><th>Detail</th></tr>
     <tr><td><strong>What</strong></td><td>Locally computed usage estimates when authoritative data is temporarily unavailable</td></tr>
     <tr><td><strong>Storage</strong></td><td><code>chrome.storage.local</code></td></tr>
     <tr><td><strong>Shared</strong></td><td><strong>Never</strong></td></tr>
+  </table>
+
+  <h3>4. Companion Preferences and Progress</h3>
+  <table>
+    <tr><th>Aspect</th><th>Detail</th></tr>
+    <tr><td><strong>What</strong></td><td>Activity level, character animation and message switches, bond points, days together, the most recent earning date, two daily reward flags, unlocked interactions, last greeting time and an update counter.</td></tr>
+    <tr><td><strong>Purpose</strong></td><td>Keep the same companion across supported sites in one browser profile. The companion uses accepted quota readings and the position of the focused editor to place messages. It does not read typed text.</td></tr>
+    <tr><td><strong>Deduplication</strong></td><td>Up to 128 recent quota changes are tracked by a short derived scope and meter identifier, a status and an observation timestamp. Entries older than one day are ignored and removed on the next write.</td></tr>
+    <tr><td><strong>Storage and retention</strong></td><td>Records stay in <code>chrome.storage.local</code> until updated, extension data is cleared, or the extension is removed. Companion progress is separate from account and workspace layout preferences.</td></tr>
+    <tr><td><strong>Shared externally</strong></td><td><strong>Never</strong></td></tr>
   </table>
 
   <h2>Data We Do NOT Collect</h2>

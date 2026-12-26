@@ -1,0 +1,8 @@
+{
+  "fps": 60, "frames": 3000,
+  "blink": 132, "reveal": 300, "hover": 463, "open": 625,
+  "drop": 900, "pin": 1050, "fold": 1375, "touch": 1650,
+  "portraits": [1800, 1838, 1875],
+  "gear": 2012, "play": 2112, "invite": 2312, "hit": 2500,
+  "return": 2700, "lastNote": 2896
+}

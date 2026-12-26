@@ -25,23 +25,29 @@ export function demoSnapshot(platform: PlatformId, language: SiteLanguage, refre
   const count = (key: string, label: string, remaining: number): UsageMeter => ({ ...base, key, label, remaining, unit: "count" });
   let meters: UsageMeter[];
   switch (platform) {
-    case "chatgpt": meters = [
-      { ...base, key: "chatgpt:subscription", label: "ChatGPT subscription", metricKind: "subscription", rawKind: "chatgpt.subscription", resetAt: reset(15 * 86_400 + 5 * 3600) },
-      percent("wham:primary_window", "Primary window", refreshed ? 31 : 28, 9360, { windowSeconds: 18_000 }),
-      percent("wham:secondary_window", "Secondary window", 42, 3 * 86_400, { windowSeconds: 604_800 }),
-      count("limits_progress:deep_research", "Deep Research", refreshed ? 11 : 12),
-      { ...base, key: "chatgpt:libraryStorage", label: "Library storage", remaining: 7.6 * 2 ** 30, total: 10 * 2 ** 30, used: 2.4 * 2 ** 30, usedPercent: 24, metricKind: "quota", rawKind: "chatgpt.library_storage", unit: "bytes" }
-    ]; break;
+    case "chatgpt": {
+      // Shared usage does not imply a separate report count. These example
+      // storage values are in bytes, as returned by the Library endpoint.
+      const total = 20_000_000_000;
+      const used = 4_000_000_000;
+      meters = [
+        { ...base, key: "chatgpt:subscription", label: "ChatGPT subscription", metricKind: "subscription", rawKind: "chatgpt.subscription", resetAt: reset(15 * 86_400 + 5 * 3600) },
+        percent("wham:primary_window", "Primary window", refreshed ? 31 : 28, 9360, { windowSeconds: 18_000 }),
+        percent("wham:secondary_window", "Secondary window", 42, 3 * 86_400, { windowSeconds: 604_800 }),
+        { ...base, key: "chatgpt:libraryStorage", label: "Library storage", remaining: total - used, total, used, usedPercent: used / total * 100, metricKind: "quota", rawKind: "chatgpt.library_storage", unit: "bytes" }
+      ];
+      break;
+    }
     case "claude": meters = [
-      percent("five_hour", "5h", refreshed ? 38 : 35, 9360, { windowSeconds: 18_000 }),
-      percent("seven_day", "7d all models", 58, 3 * 86_400, { windowSeconds: 604_800 })
+      percent("five_hour", "5h", refreshed ? 38 : 35, 9360, { remainingPercent: null, windowSeconds: 18_000 }),
+      percent("seven_day", "7d all models", 58, 3 * 86_400, { remainingPercent: null, windowSeconds: 604_800 })
     ]; break;
     case "grok": meters = [
-      percent("grok:weekly:total", "Weekly Grok limit", refreshed ? 40 : 37, 3 * 86_400, { rawKind: "grokCreditsConfig:total" }),
-      percent("grok:weekly:imagine", "Imagine", refreshed ? 22 : 19, 3 * 86_400, { rawKind: "grokCreditsConfig:product:5" }),
-      percent("grok:weekly:chat", "Chat", 12, 3 * 86_400, { rawKind: "grokCreditsConfig:product:4" }),
-      percent("grok:weekly:grok-build", "Grok Build", 4, 3 * 86_400, { rawKind: "grokCreditsConfig:product:6" }),
-      percent("grok:weekly:api", "API", 2, 3 * 86_400, { rawKind: "grokCreditsConfig:product:1" })
+      percent("grok:weekly:total", "Weekly Grok limit", refreshed ? 40 : 37, 3 * 86_400, { remainingPercent: null, rawKind: "grokCreditsConfig:total" }),
+      percent("grok:weekly:imagine", "Imagine", refreshed ? 22 : 19, 3 * 86_400, { remainingPercent: null, rawKind: "grokCreditsConfig:product:5" }),
+      percent("grok:weekly:chat", "Chat", 12, 3 * 86_400, { remainingPercent: null, rawKind: "grokCreditsConfig:product:4" }),
+      percent("grok:weekly:grok-build", "Grok Build", 4, 3 * 86_400, { remainingPercent: null, rawKind: "grokCreditsConfig:product:1" }),
+      percent("grok:weekly:api", "API", 2, 3 * 86_400, { remainingPercent: null, rawKind: "grokCreditsConfig:product:2" })
     ]; break;
     case "gemini": meters = [
       percent("gemini:5h", "Gemini 5h", refreshed ? 29 : 26, 7800, { windowSeconds: 18_000, remaining: refreshed ? 426 : 444, total: 600, rawKind: "type:1" }),
@@ -59,5 +65,6 @@ export function demoSnapshot(platform: PlatformId, language: SiteLanguage, refre
         rawKind: "muse.topup", displayValue: language === "zh-CN" ? "已使用 0%（剩余 10 亿个词元）" : "0% used (1B tokens remaining)" }
     ]; break;
   }
-  return { platform, meters, source: "api", status: "ok", updatedAt: now, checkedAt: now };
+  return { platform, meters, source: "api", status: "ok", updatedAt: now, checkedAt: now,
+    scopeKey: platform === "chatgpt" ? "demo-personal" : undefined };
 }

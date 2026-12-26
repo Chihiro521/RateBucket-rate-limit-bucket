@@ -14,4 +14,8 @@ submission/
 /.site-public/
 /site-dist/
 /output/playwright/
+/output/RateBucket-PV/
+/output/小千寻-陪伴手账.html
+/output/小千寻-扶框探头.mp4
+/output/小千寻-三种形态与五个互动.mp4
 /.playwright-cli/

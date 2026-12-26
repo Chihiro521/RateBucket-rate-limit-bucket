@@ -19,14 +19,14 @@ This project is an independent personal-use tool. It is not affiliated with Open
 
 RateBucket can be installed from source, and Chrome Web Store submission/update materials are maintained under `chrome-webstore-archive/`.
 
-The source version is v0.1.9. Download published packages from [GitHub Releases](https://github.com/Chihiro521/RateBucket-rate-limit-bucket/releases). See the [v0.1.9 announcement](docs/releases/v0.1.9.md) and [CHANGELOG.md](CHANGELOG.md) for updates.
+The source version is v0.2.0. Download published packages from [GitHub Releases](https://github.com/Chihiro521/RateBucket-rate-limit-bucket/releases). See the [v0.2.0 announcement](docs/releases/v0.2.0.md) and [CHANGELOG.md](CHANGELOG.md) for updates.
 
 Before each public Chrome Web Store release or update, review the store listing copy, hosted privacy policy, permissions, screenshots, and bundled visual assets so they match the current extension behavior.
 
 ## What It Does
 
 - Shows a floating usage widget on supported AI web apps.
-- Supports compact collapsed chips and expanded detail panels.
+- Shows readings on a compact chip, reset times on hover, and a panel with pinnable and collapsible groups.
 - Tracks Grok, Claude, ChatGPT, Gemini, Kimi, Perplexity, and Muse usage signals through platform-specific normalizers.
 - Shows Grok credits as one combined weighted usage bucket, with Imagine, Chat, Grok Build, and API displayed as contribution segments.
 - Merges compatible snapshots at the meter level, so ChatGPT data from multiple endpoints can appear together without keeping stale feature quota when a feature becomes blocked.
@@ -35,6 +35,36 @@ Before each public Chrome Web Store release or update, review the store listing 
 - Keeps short-lived local cache and backoff state to avoid noisy refresh loops.
 - Provides local estimate counters on other platforms; ChatGPT and Muse use server quota readings.
 - Supports English and Simplified Chinese UI, with browser-language auto detection and manual language selection.
+
+## Using the panel
+
+- **Quick view** Hover over the chip or use Tab to focus it. Move the pointer into the note to read each value and its own time. This uses the latest readings without requesting more data.
+- **Open and move** Click, tap, or press Enter or Space to open the panel. Drag the chip to any screen edge. Closing the panel returns it to that spot. Escape dismisses the topmost settings, note, or panel.
+- **Organize** Select stars to pin groups in the order you choose. Unpin a group to return it to its usual place. Select a heading to collapse the group to a summary. Use the alert count to visit affected rows in turn. Temporary expansion preserves the saved layout.
+- **Read updates** When a ChatGPT query fails, affected readings carry a “Previous” label. After a countdown ends, wait for the next reading to confirm recovery. Use the refresh button to retry when available.
+- **Settings** Use the gear to choose a language, toggle hover details or interface motion, collapse secondary groups, expand all, or reset the layout. The panel respects the system preference for reduced motion.
+
+Language is shared across sites. The browser saves pin order, collapsed groups, hover and motion per platform. ChatGPT also separates accounts and workspaces, even when names match. Changes are temporary while the identity is unknown. If storage fails, the panel keeps your current choices and offers a retry.
+
+## Chihiro’s companion journal
+
+Tap Chihiro’s cheeks, hat, bunny, or shoes. Hold and slide across her head to pet her, or tap the brim twice to see her hold on to her hat. Drag the readings to move the chip. You can also focus Chihiro and press Enter or Space.
+
+When you open the panel, Chihiro peeks around the side and Bunny follows a moment later. When neither side has room, she hooks both hands over the top edge and peeks up. Tap her fingers to make her giggle. In tight spaces she follows a star and winks from the title icon. Tap that icon to replay the wink. Closing the panel returns her to the chip.
+
+Open **Settings → Play** to replay all 31 actions and expressions. Quiet, Daily and Lively set the pace of idle actions and greetings. Animation and proactive messages have separate switches. Reduced motion keeps interactions available through still poses. Panel warnings remain visible when messages are off.
+
+All seven sites in one browser profile share progress. Each local day, earn one bond point for the first deliberate panel opening and another for the first interaction. Either counts as a day together. Taking a break preserves progress.
+
+| Bond | Moment | How to respond |
+| --- | --- | --- |
+| 3 | High five | Tap her raised palm |
+| 8 | Find Bunny | Look for ears peeking from behind a shoulder |
+| 16 | A little note | Tap to read, then tap again to fold it away |
+| 30 | A pat, please | Tap or stroke her head after she takes off her hat |
+| 50 | A bunny hug | Respond to her open arms and watch her cuddle Bunny |
+
+The journal also supports buttons and keyboard replies. Run `node scripts/widget-preview/build.mjs` and open `output/playwright/panel/preview.html` to try the full set offline or start from day one. Demo progress stays on that page. See the [local implementation plan](docs/mascot-companion/plan.md) for details.
 
 ## Supported Platforms
 
@@ -70,7 +100,7 @@ RateBucket is built as a Manifest V3 extension:
 - `serviceWorker.js` handles injection support and one-time retired-feature cache cleanup.
 - Platform parsers normalize raw endpoint shapes into shared usage snapshots.
 - Grok credits are decoded from a gRPC-web protobuf response and normalized locally into weighted usage meters.
-- `chrome.storage.local` stores normalized snapshots, local estimate counters, retry state, language preference.
+- `chrome.storage.local` stores normalized snapshots, local estimate counters, retry state, language, panel preferences and companion progress.
 
 No project-owned backend is used.
 
@@ -92,7 +122,7 @@ Download the zip asset from the release page, unzip it, and load the extracted e
 
 ## Visual Design
 
-The current UI uses a compact botanical green/gold visual theme with decorative PNG assets. For Chrome Web Store publication or standalone asset reuse, make sure the visual assets have clear ownership or replace them with original project branding.
+The widget pairs navy and cream with gold accents. [See how Chihiro adapts to the space around the panel](docs/mascot-companion/three-forms.png). For Chrome Web Store publication or standalone asset reuse, make sure the visual assets have clear ownership or replace them with original project branding.
 
 ## Third-Party IP Notice
 
@@ -125,7 +155,7 @@ Load it in Chrome:
 
 Daily development takes place on `dev`. Merge validated changes into `master`. Published versions are preserved as Git tags and GitHub Releases.
 
-The Release extension workflow tests, builds, and saves a ZIP for each `master` update. Submit that artifact to the Chrome Web Store; after it is published, push the matching `v<version>` tag. GitHub then publishes the same tested ZIP automatically, without rebuilding it. Release artifacts are retained for 90 days.
+The Release extension workflow tests, builds, and saves a ZIP for each `master` update. Pushing a matching `v<version>` tag publishes the tested ZIP from that commit to GitHub. Submit the same ZIP separately to the Chrome Web Store for review. Release artifacts are retained for 90 days.
 
 Edit `README.en.md` or `README.zh-CN.md`, then run `npm run docs:build` to update the bilingual repository README.
 
@@ -140,6 +170,8 @@ Build production files:
 ```bash
 npm run build
 ```
+
+Run `node scripts/widget-preview/build.mjs` and open `output/playwright/panel/preview.html` to try all seven platforms offline. The preview uses the extension widget with sample data and temporary preferences that reset on reload.
 
 The repository uses TypeScript, Vite, and Vitest. There is no separate formatter or linter command, so keep edits consistent with nearby code.
 
@@ -169,7 +201,8 @@ RateBucket is designed to stay local where possible:
 - Image notices transiently inspect final replies in page memory and retain only the notice type, provenance and cooldown; chat content and raw message streams are not stored.
 - It does not include analytics or telemetry.
 - It does not request `cookies`, `webRequest`, `tabs`, or `activeTab` permissions.
-- It stores only normalized usage data, local counters, retry metadata, language preference in `chrome.storage.local`.
+- `chrome.storage.local` stores normalized usage data, local counters, retry metadata, language and panel preferences. Layout records use group identifiers and the existing hashed ChatGPT scope. Workspace names stay out of these records.
+- The companion stores activity, animation and message preferences, bond points, days together, the last earning date, daily flags, unlocks and the last greeting time locally. Recent quota transitions use short identifiers, states and timestamps to avoid duplicate messages across tabs. The companion does not read editor text.
 
 Same-site requests may use the browser's existing login session for that website, but RateBucket does not read or store cookie values.
 
@@ -187,7 +220,7 @@ The panel shows the active workspace's credit balance or your personal credits w
 
 RateBucket drops legacy image counts and never converts a percentage into an image count. The Image Generation row appears only when the server reports a specific limit or a final assistant reply on the current page reports a daily limit. The row labels assistant estimates and shows an unknown recovery time when none is provided. It changes to “Recovery unconfirmed” at the reported time, after at most 24 hours, or after 30 minutes without a time. A new report updates the row and a successful image result removes it. RateBucket only observes current-page requests and related responses. It does not generate images, retry requests or fetch historical chats.
 
-Subscription shows the active workspace by default. When you have multiple workspaces, select the heading to see your personal plan and Business workspaces. Switching workspaces collapses the list. The countdown uses the renewal date for renewing plans and the expiry date after cancellation. Free plans have no countdown. Dates use browser local time and countdowns update every second.
+Subscription shows the active workspace by default. When you have multiple workspaces, select **Show all workspaces** inside the subscription group to see your personal plan and Business workspaces. Switching workspaces collapses the list. The countdown uses the renewal date for renewing plans and the expiry date after cancellation. Free plans have no countdown. Dates use browser local time and countdowns update every second.
 
 RateBucket uses the page's accounts check when available, with a fallback if it misses that response. Manual refresh, passing a subscription date and long sessions also trigger a check. One response covers all workspaces. Only the current workspace's normalized subscription reading is cached, independently of the 30-minute quota TTL. Workspace names stay in memory.
 
@@ -275,14 +308,14 @@ RateBucket 是一个本地优先的 Chrome 扩展，用来查看 Grok、Claude�
 
 RateBucket 可以从源码本地安装，也维护了 Chrome Web Store 提交/更新材料，见 `chrome-webstore-archive/`。
 
-当前源码版本为 v0.1.9，已发布的扩展包见 [GitHub Releases](https://github.com/Chihiro521/RateBucket-rate-limit-bucket/releases)。本次变更见 [v0.1.9 更新公告](docs/releases/v0.1.9.md) 和 [CHANGELOG.md](CHANGELOG.md)。
+当前源码版本为 v0.2.0，已发布的扩展包见 [GitHub Releases](https://github.com/Chihiro521/RateBucket-rate-limit-bucket/releases)。本次变更见 [v0.2.0 更新公告](docs/releases/v0.2.0.md) 和 [CHANGELOG.md](CHANGELOG.md)。
 
 每次公开上架或更新前，请复核商店文案、托管隐私政策、权限说明、截图和打包视觉资源，确保它们和当前扩展行为一致。
 
 ## 它能做什么
 
 - 在支持的 AI 网页应用上显示浮动用量组件。
-- 支持紧凑折叠 chip 和展开详情面板。
+- 收起时看胶囊读数，悬停查看重置时间，展开后可置顶或折叠常用额度。
 - 通过平台专用 normalizer 跟踪 Grok、Claude、ChatGPT、Gemini、Kimi、Perplexity 和 Muse 的用量信号。
 - Grok credits 会按一个加权总用量 bucket 展示，并把 Imagine、聊天、Grok Build 和 API 作为贡献分段显示。
 - 以 meter 为粒度合并兼容快照，让 ChatGPT 多个端点的数据可以一起展示，同时在功能被禁用时替换旧的正额度。
@@ -291,6 +324,36 @@ RateBucket 可以从源码本地安装，也维护了 Chrome Web Store 提交/�
 - 保存短期本地缓存和退避状态，避免频繁失败刷新。
 - 其他平台保留本地估算；ChatGPT 和 Muse 使用接口返回的额度。
 - 支持英文和简体中文界面，可跟随浏览器语言，也可手动选择语言。
+
+## 使用额度面板
+
+- **快捷查看**　鼠标在胶囊上停留片刻，或用 Tab 聚焦它，就能看到每项读数和对应的时间。移入小笺可继续查看。打开小笺不会额外查询额度。
+- **打开和摆放**　单击、轻触、按 Enter 或空格打开面板。拖动胶囊可停靠在屏幕四边。收起时回到原来的位置。按 Esc 可逐层关闭设置、小笺或面板。
+- **整理常用项**　点击星标，分组按点亮顺序置顶。取消后回到默认次序。点击分组标题可折叠为摘要。点击顶部的预警数可依次定位异常项，临时展开不会改写折叠偏好。
+- **查看更新状态**　ChatGPT 部分查询失败时，受影响的旧读数会标为「上次读数」。倒计时结束后等待新读数确认恢复。重试可用时，点击右上角的刷新按钮。
+- **设置**　齿轮菜单可切换语言、悬停详情和界面动效，也可批量折叠、全部展开或恢复默认布局。系统偏好减少动态效果时，面板直接切换。
+
+语言设置在各站共用。星标次序、折叠项、悬停和界面动效按平台保存在浏览器本地。ChatGPT 还会区分账号与工作空间，同名空间也各自独立。身份未确认时只能临时调整。读写失败时页面保留本次选择并提供重试。
+
+## 小千寻的陪伴手账
+
+轻点小千寻的帽檐、脸颊、兔兔或鞋子。按住头部左右滑动可以摸摸头，短时间内再点一下帽檐，她会伸手护帽。要移动浮窗，拖动胶囊的读数区。用键盘聚焦人物后也可以按 Enter 或空格回应。
+
+展开面板时，小千寻会扶着侧边探出脑袋，兔兔也会跟着露头。两侧空间不足时，她会先用两只小手扒住上沿，再冒出来张望。点点手指，她会笑。上方也放不下时，她会在标题头像里追着小星星眨眼。点头像能重播。收起面板后，她会回到胶囊上。
+
+在齿轮菜单打开 **和她玩**，可以重播 31 个动作和表情。安静、日常、活泼三档决定空闲动作和主动问候的频率。人物动画和主动台词可以分别关闭。系统开启减少动态效果时，互动会以静态画面回应。关闭台词仍保留面板预警。
+
+同一浏览器配置中的七个平台共用一份陪伴记录。按本地日期，每天第一次主动打开面板和第一次主动互动各得 1 点好感。完成其中任一项就算一个陪伴日，间隔几天也会保留进度。
+
+| 好感 | 新互动 | 回应方式 |
+| --- | --- | --- |
+| 3 | 隔空击掌 | 点一下举起的掌心 |
+| 8 | 兔兔捉迷藏 | 找到肩后探出的兔耳 |
+| 16 | 偷偷递纸条 | 点开信笺读完，再点一次收好 |
+| 30 | 主动求摸头 | 摘帽后轻点头顶或按住抚摸 |
+| 50 | 主动求抱抱 | 回应她张开的双臂，和她一起抱抱兔兔 |
+
+也可以用手账里的按钮或键盘完成互动。在项目根目录运行 `node scripts/widget-preview/build.mjs`，打开 `output/playwright/panel/preview.html` 即可离线试用。预览可以体验全部互动，也能从第一天开始，进度只在演示页面生效。开发范围和验收记录见[本地联动计划](docs/mascot-companion/plan.md)。
 
 ## 支持的平台
 
@@ -326,7 +389,7 @@ RateBucket 是一个 Manifest V3 扩展：
 - `serviceWorker.js` 处理注入支持与旧功能缓存的一次性清理。
 - 平台解析器会把原始端点结构标准化为共享的 usage snapshot。
 - Grok credits 会从 gRPC-web protobuf 响应中解码，并在本地标准化为加权用量 meter。
-- `chrome.storage.local` 保存标准化快照、本地估算计数、重试状态、语言偏好。
+- `chrome.storage.local` 保存标准化快照、本地估算计数、重试状态、语言、面板偏好及小千寻的陪伴记录。
 
 项目本身不使用自有外部后端。
 
@@ -348,7 +411,7 @@ Muse 展示每周套餐的已用／剩余比例、重置倒计时，以及额外
 
 ## 视觉设计
 
-当前 UI 使用紧凑的植物系绿金视觉主题，并包含装饰性 PNG 素材。如果要发布到 Chrome Web Store，或单独复用这些素材，请先确认视觉资源的权属/授权，或者替换为完全自有的品牌素材。
+新版保留海军蓝、奶油纸面与金色装饰，搭配会回应触摸的小千寻。[查看她在面板旁的三种出场方式](docs/mascot-companion/three-forms.png)。如果要发布到 Chrome Web Store，或单独复用这些素材，请先确认视觉资源的权属/授权，或者替换为完全自有的品牌素材。
 
 ## 第三方知识产权说明
 
@@ -381,7 +444,7 @@ npm run build
 
 日常开发使用 `dev` 分支，完成验证后合并到 `master`；已发布版本通过 Git 标签和 GitHub Release 保留。
 
-Release extension 工作流会在 `master` 更新后自动测试、构建并保存 ZIP。将该产物提交商店，审核上线后推送对应的 `v<版本号>` 标签，GitHub 即自动发布同一份已验证的 ZIP，不重新构建。构建产物保留 90 天。
+Release extension 工作流会在 `master` 更新后自动测试、构建并保存 ZIP。推送对应的 `v<版本号>` 标签会自动将同一提交的已验证 ZIP 发布到 GitHub。Chrome 应用商店使用同一个 ZIP 单独送审，审核进度以商店为准。构建产物保留 90 天。
 
 修改 `README.en.md` 或 `README.zh-CN.md` 后，运行 `npm run docs:build` 更新仓库首页的双语 README。
 
@@ -396,6 +459,8 @@ npm test
 ```bash
 npm run build
 ```
+
+运行 `node scripts/widget-preview/build.mjs` 后，打开 `output/playwright/panel/preview.html` 可离线试用七个平台的示例数据。预览使用扩展的实际面板和临时偏好，刷新页面后重置。
 
 项目使用 TypeScript、Vite 和 Vitest。仓库没有单独的 formatter 或 linter 命令，修改时请保持和附近代码一致的风格。
 
@@ -425,7 +490,8 @@ RateBucket 尽量保持本地运行：
 - 图像提醒在页面内临时识别最终回复中的限流提示，仅保存提醒类型、来源与等待时间；不保存聊天内容或原始消息流。
 - 不包含分析或遥测。
 - 不申请 `cookies`、`webRequest`、`tabs` 或 `activeTab` 权限。
-- 只在 `chrome.storage.local` 中保存标准化用量数据、本地计数、重试元数据、语言偏好。
+- `chrome.storage.local` 保存标准化用量数据、本地计数、重试元数据、语言和面板偏好。布局记录使用分组标识和已有的 ChatGPT 身份哈希，空间名称不写入布局。
+- 小千寻在本地保存活跃程度、动画与台词偏好、好感、陪伴天数、最近计分日期和当天的两项标记、解锁记录及上次问候时间。为避免不同标签页重复提醒，另保存近期额度变化的短标识、状态和观测时间。陪伴功能不读取输入框里的文字。
 
 同站请求可能使用浏览器中该网站已有的登录态，但 RateBucket 不读取或保存 cookie 值。
 
@@ -439,11 +505,11 @@ RateBucket 尽量保持本地运行：
 
 悬浮球按接口实际返回的窗口分别显示剩余百分比，面板列出各自的重置倒计时。额外 Credits、可用重置次数、模型限额和文件库空间（GiB）单独列出。普通额度超过 2 分钟未更新时标记为旧数据，最多保留 30 分钟。
 
-「余额与额外限额」优先显示当前工作空间的积分，切回个人空间后显示个人积分。只能读取通用余额时，保留「余额」标签。服务端返回成员月限额时，面板会单列「我的月限额」和可用的重置时间。积分为零不会触发套餐额度告警。
+面板优先显示当前工作空间的积分，切回个人空间后显示个人积分。只能读取通用余额时，保留「余额」标签。服务端返回成员月限额时，面板会单列「我的月限额」和可用的重置时间。积分为零不会触发套餐额度告警。
 
 扩展不再显示旧的图像剩余张数，也不把共享百分比换算成张数。只有接口明确报告生图受限或当前页面的助手最终回复报告达到每日上限时，才出现“图像生成”行。助手回复提供的等待时间标为“预计恢复”，缺失时显示“恢复时间未知”。等待时间最多保留 24 小时，未提供时间则 30 分钟后转为“待确认恢复”。再次报告上限会更新时间，实际出图成功后该行消失。扩展只观察当前页面请求及其相关响应，不主动生图、重试或查询历史聊天。
 
-订阅栏默认显示当前空间。一个登录账号有多个空间时，点击「订阅」可查看个人空间和各个 Business 空间，切换空间后自动收起。自动续费显示距续费时间，取消续费后显示距到期时间，免费版不显示倒计时。日期按浏览器本地时间显示，每秒更新。
+订阅栏默认显示当前空间。一个登录账号有多个空间时，在订阅分组点击「展开全部空间」可查看个人空间和各个 Business 空间，切换空间后自动收起。自动续费显示距续费时间，取消续费后显示距到期时间，免费版不显示倒计时。日期按浏览器本地时间显示，每秒更新。
 
 扩展优先使用网页的账户检查响应。未捕获时会补查一次，手动刷新、跨过订阅时间和长时间打开页面时也会重新核对。一次响应提供全部空间的订阅信息。只缓存当前空间的标准化订阅读数，独立于普通额度的 30 分钟有效期，空间名称不写入缓存。
 

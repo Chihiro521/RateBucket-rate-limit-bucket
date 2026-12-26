@@ -6,6 +6,8 @@ import {
 } from "./usagePolling";
 import { getEstimateSnapshot, installSendEstimator } from "./estimator";
 import { UsageWidget } from "./widget";
+import { extensionLayoutStore } from "../storage/panelLayout";
+import { extensionCompanionStore } from "../storage/companion";
 import { detectPlatform } from "../platforms/detect";
 import { fetchPlatformUsage } from "../platforms";
 import { normalizeInterceptedUsage } from "../platforms/intercepted";
@@ -51,7 +53,17 @@ if (
   !window.__AI_USAGE_FLOATING_MONITOR_CONTENT__
 ) {
   window.__AI_USAGE_FLOATING_MONITOR_CONTENT__ = true;
-  void start(platform);
+  if (window.top === window) void start(platform);
+  else {
+    // Cross-origin shell frames can still be 0 × 0 at document_start.
+    const startWhenSized = () => {
+      if (window.innerWidth < 640 || window.innerHeight < 480) return;
+      window.removeEventListener("resize", startWhenSized);
+      void start(platform);
+    };
+    window.addEventListener("resize", startWhenSized);
+    startWhenSized();
+  }
 }
 
 function shouldStartOnThisFrame(platformId: PlatformId): boolean {
@@ -61,7 +73,11 @@ function shouldStartOnThisFrame(platformId: PlatformId): boolean {
   if (platformId !== "perplexity") {
     return false;
   }
-  return window.innerWidth >= 640 && window.innerHeight >= 480;
+  // The full-size Perplexity view in an external browser shell needs its
+  // own widget. Perplexity inside Perplexity already has a top-level one.
+  const parents = window.location.ancestorOrigins;
+  const topOrigin = parents?.item(parents.length - 1);
+  return topOrigin !== "https://www.perplexity.ai" && topOrigin !== "https://perplexity.ai";
 }
 
 async function start(platformId: PlatformId): Promise<void> {
@@ -85,6 +101,8 @@ async function start(platformId: PlatformId): Promise<void> {
       void refreshUsage({ force: true });
     },
     {
+      layoutStore: extensionLayoutStore,
+      companionStore: extensionCompanionStore,
       onLanguageModeSave: (mode) => {
         void saveLanguage(mode).catch((error: unknown) => {
           debugLog("failed to save language settings", error);
@@ -138,7 +156,7 @@ async function start(platformId: PlatformId): Promise<void> {
       now - (cached.checkedAt ?? cached.updatedAt) < CACHE_TTL_MS
     ) {
       currentSnapshot = cached;
-      widget.setSnapshot(cached);
+      widget.setSnapshot(cached, [], "cache");
       return;
     }
 
@@ -146,7 +164,7 @@ async function start(platformId: PlatformId): Promise<void> {
     if (!museInitialCheckPending && !retryMuseNetworkFailure && !(platformId === "muse" && options.force) && lastRefreshAt > 0 && now - lastRefreshAt < MIN_REFRESH_INTERVAL_MS) {
       if (cached) {
         currentSnapshot = cached;
-        widget.setSnapshot(cached);
+        widget.setSnapshot(cached, [], "cache");
       }
       return;
     }
@@ -189,7 +207,10 @@ async function start(platformId: PlatformId): Promise<void> {
   if (platformId === "chatgpt") {
     chatGptController = new ChatGptUsageController({
       fetcher: (key) => bridge.fetchUsage(platformId, key),
-      onSnapshot: (snapshot) => { currentSnapshot = snapshot; widget.setSnapshot(snapshot); },
+      onSnapshot: (snapshot, previousKeys, origin) => {
+        currentSnapshot = snapshot;
+        widget.setSnapshot(snapshot, previousKeys, origin);
+      },
       onLoading: (loading) => widget.setLoading(loading),
       readCache: (scope) => getCachedSnapshot("chatgpt", scope),
       writeCache: setCachedSnapshot
@@ -203,7 +224,7 @@ async function start(platformId: PlatformId): Promise<void> {
   const cached = platformId === "muse" ? null : await getCachedSnapshot(platformId);
   if (cached) {
     currentSnapshot = cached;
-    widget.setSnapshot(cached);
+    widget.setSnapshot(cached, [], "cache");
   }
   widget.setBackoffUntil(platformId === "chatgpt" || platformId === "muse" ? 0 : await getBackoffUntil(platformId));
 

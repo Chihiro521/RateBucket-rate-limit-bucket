@@ -33,6 +33,8 @@ function patch(current: Node, next: Node): void {
   }
   for (const attr of Array.from(current.attributes)) if (!next.hasAttribute(attr.name)) current.removeAttribute(attr.name);
   for (const attr of Array.from(next.attributes)) if (current.getAttribute(attr.name) !== attr.value) current.setAttribute(attr.name, attr.value);
+  // A live canvas and its pointer capture belong to the animation player.
+  if (next.hasAttribute("data-owned-children")) return;
   const selected = next instanceof HTMLSelectElement ? next.value : undefined;
   reconcileChildren(current, Array.from(next.childNodes));
   if (current instanceof HTMLSelectElement && selected !== undefined) current.value = selected;

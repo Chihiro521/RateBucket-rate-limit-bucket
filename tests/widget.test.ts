@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { UsageWidget } from "../src/content/widget";
 import { normalizeChatGptAccountsCheck, normalizeChatGptEndpoint, normalizeChatGptWhamUsage } from "../src/platforms/chatgpt";
 import type { PlatformId, UsageSnapshot } from "../src/platforms/types";
@@ -72,7 +72,8 @@ describe("existing widget experience", () => {
     const chip = root.querySelector<HTMLButtonElement>(".gpt-restore-chip")!;
     expect(Array.from(chip.querySelectorAll(".primary span"), (n) => n.textContent)).toEqual(["5h 97%", "周 0%"]);
     expect(chip.querySelector(".plan-low")?.textContent).toBe("周 0%");
-    expect(chip.title).toContain("每周窗口 0% 剩余");
+    expect(chip.title).toBe("");
+    expect(chip.getAttribute("aria-label")).toContain("每周窗口 0% 剩余");
     widget.setLanguageMode("en");
     widget.setSnapshot({ ...snapshot("chatgpt"), meters: normalizeChatGptWhamUsage({ plan_type: "pro",
       rate_limit: { primary_window: { used_percent: 99.8, limit_window_seconds: 604_800 } } }) }); flush();
@@ -231,16 +232,38 @@ describe("existing widget experience", () => {
       rawKind: "chatgpt.subscription", source: "intercepted", confidence: "high", resetAt: new Date(Date.now() + 90_000).toISOString() }] }); flush();
     const value = root.querySelector<HTMLElement>('[data-time="subscription"]')!;
     expect(value.textContent).toBe("剩余 1分钟 30秒");
-    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    // Avoid replacing the inherited happy-dom getter when Vitest restores the spy.
+    let visibility: DocumentVisibilityState = "hidden";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+    onTestFinished(() => { Reflect.deleteProperty(document, "visibilityState"); });
     vi.advanceTimersByTime(65_000); flush();
     expect(value.textContent).toBe("剩余 1分钟 30秒");
-    visibility.mockReturnValue("visible");
+    visibility = "visible";
     document.dispatchEvent(new Event("visibilitychange"));
     expect(value.textContent).toBe("剩余 25秒");
     vi.advanceTimersByTime(26_000); flush();
     expect(value.textContent).toBe("剩余 0秒");
     expect(root.querySelector('[data-time="subscription"]')).toBe(value);
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("opens on a touch release after a drag even if no compatibility click is sent", () => {
+    const { widget, root } = mount();
+    widget.setSnapshot(snapshot("chatgpt"));
+    root.querySelector<HTMLButtonElement>('[data-action="close"]')!.click(); flush();
+    const chip = root.querySelector<HTMLButtonElement>('[data-action="open"]')!;
+    chip.setPointerCapture = vi.fn();
+    const touch = (type: string, pointerId: number, x: number) => {
+      chip.dispatchEvent(new PointerEvent(type, { button: 0, pointerType: "touch", pointerId, clientX: x, clientY: 230 }));
+    };
+    touch("pointerdown", 1, 310);
+    touch("pointermove", 1, 120);
+    touch("pointerup", 1, 120); flush();
+    expect(root.querySelector(".gpt-panel")).toBeNull();
+    touch("pointerdown", 2, 120);
+    touch("pointerup", 2, 120); flush();
+    expect(root.querySelector(".gpt-panel")).not.toBeNull();
+    expect(root.querySelector(".quick-note")).toBeNull();
   });
 
   it("keeps the captured drag node alive while quota responses arrive", () => {
@@ -254,5 +277,180 @@ describe("existing widget experience", () => {
     chip.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
     chip.dispatchEvent(new MouseEvent("click", { detail: 1 })); flush();
     expect(root.querySelector(".gpt-panel")).toBeNull();
+  });
+});
+
+describe("capsule and layout interactions", () => {
+  function action(root: ShadowRoot, name: string, id?: string): HTMLButtonElement {
+    return root.querySelector<HTMLButtonElement>(`[data-action="${name}"]` + (id ? `[data-group="${id}"]` : ""))!;
+  }
+
+  function cycle(scopeKey = "one"): UsageSnapshot {
+    const pair = normalizeChatGptWhamUsage({ plan_type: "plus", rate_limit: {
+      primary_window: { used_percent: 3, limit_window_seconds: 18_000, reset_at: Date.now() + 1440_000 },
+      secondary_window: { used_percent: 100, limit_window_seconds: 604_800, reset_at: Date.now() + 259_200_000 }
+    } });
+    return { ...snapshot("chatgpt"), scopeKey, meters: [
+      ...pair, { ...snapshot("chatgpt", 0).meters[0] },
+      { key: "library", label: "Library storage", rawKind: "chatgpt.library_storage", remaining: 8 * 2 ** 30,
+        unit: "bytes", source: "api", confidence: "high" }
+    ] };
+  }
+
+  it("identifies the last known value in the panel, folded summary and quick note only for affected rows", () => {
+    const { widget, root } = mount();
+    const partial = { ...cycle(), status: "partial" as const, errorMessage: "Partial" };
+    widget.setSnapshot(partial, ["wham:secondary_window"]); flush();
+    expect(root.querySelectorAll(".previous-value")).toHaveLength(1);
+    expect(root.querySelector('[data-meter="wham:secondary_window"] .previous-value')?.textContent).toBe("上次读数");
+    action(root, "fold", "plan").click(); flush();
+    expect(root.querySelector(".plan-summary .previous-value")).not.toBeNull();
+    action(root, "close").click(); flush();
+    action(root, "open").blur();
+    action(root, "open").focus(); flush();
+    expect(root.querySelectorAll(".quick-row")[0].textContent).not.toContain("上次读数");
+    expect(root.querySelectorAll(".quick-row")[1].textContent).toContain("上次读数");
+    widget.setSnapshot(cycle()); flush();
+    expect(root.querySelector(".quick-note")?.textContent).not.toContain("上次读数");
+  });
+
+  it("offers login guidance in both languages and identifies a retained Muse reading after an error", () => {
+    const { widget, root } = mount("muse");
+    widget.setSnapshot({ ...snapshot("muse"), status: "error", meters: [], errorCode: "UNAUTHORIZED" });
+    flush();
+    expect(root.querySelector(".error")?.textContent).toBe("请登录 Muse 后刷新额度");
+    widget.setLanguageMode("en"); flush();
+    expect(root.querySelector(".error")?.textContent).toBe("Sign in to Muse and refresh usage.");
+    widget.setSnapshot({ ...snapshot("muse"), status: "partial", errorCode: "NETWORK_ERROR", errorMessage: "Network" });
+    flush();
+    expect(root.querySelector(".previous-value")?.textContent).toBe("Previous");
+  });
+
+  it("returns keyboard focus to refresh when a recovery removes the alert button", () => {
+    const { widget, root } = mount();
+    widget.setSnapshot(cycle()); flush();
+    action(root, "alerts").focus();
+    widget.setSnapshot(snapshot("chatgpt")); flush();
+    expect(action(root, "alerts")).toBeNull();
+    expect(root.activeElement).toBe(action(root, "refresh"));
+  });
+
+  it("distinguishes a local estimate from both a measured quota and an unavailable value", () => {
+    const { widget, root } = mount("claude");
+    widget.setSnapshot({ platform: "claude", status: "unknown", source: "estimate", updatedAt: Date.now(),
+      errorMessage: "Using local estimate only", meters: [
+        { key: "local:sent-count", source: "estimate", used: 8, label: "Sent locally", confidence: "low" }
+      ] });
+    flush();
+    expect(root.querySelector(".meter-value")?.textContent).toBe("约 8 次");
+    expect(root.querySelector(".error")?.textContent).toContain("实际额度未知");
+    expect(root.querySelector(".gpt-alerts")).toBeNull();
+    action(root, "close").click(); flush();
+    expect(root.querySelector(".primary")?.textContent).toBe("约 8 次");
+  });
+
+  it("debounces mouse crossings, supports a keyboard glance and never queries on hover", () => {
+    const { widget, root, refresh } = mount();
+    widget.setSnapshot(cycle()); action(root, "close").click(); flush();
+    const chip = action(root, "open");
+    const pointer = (node: Element, event: string, pointerType = "mouse") =>
+      node.dispatchEvent(new PointerEvent("pointer" + event, { pointerType }));
+    const wait = (ms: number) => { vi.advanceTimersByTime(ms); flush(); };
+    pointer(chip, "enter", "touch"); wait(250);
+    expect(root.querySelector(".quick-note")).toBeNull();
+    pointer(chip, "enter"); wait(190); pointer(chip, "leave"); wait(250);
+    expect(root.querySelector(".quick-note")).toBeNull();
+    pointer(chip, "enter"); wait(200);
+    const note = root.querySelector(".quick-note")!;
+    expect(chip.getAttribute("aria-describedby")).toBe(note.id);
+    const rows = Array.from(note.querySelectorAll(".quick-row"), (r) => r.textContent);
+    // The dwell and crossing have consumed part of the first minute.
+    expect(rows).toEqual(["5 小时97%23分钟后重置", "本周0%2天 23小时后重置"]);
+    expect(note.textContent).toContain("本周额度已用尽");
+    pointer(chip, "leave"); wait(100); pointer(note, "enter"); wait(250);
+    expect(root.querySelector(".quick-note")).toBe(note);
+    pointer(note, "leave"); wait(160);
+    expect(root.querySelector(".quick-note")).toBeNull();
+    chip.blur(); chip.focus(); flush();
+    expect(root.querySelector(".quick-note")).not.toBeNull();
+    chip.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); wait(1000);
+    expect(root.querySelector(".quick-note")).toBeNull();
+    expect(chip.hasAttribute("aria-describedby")).toBe(false);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("preserves layout, keyboard focus and pin order through language changes and workspace switches", () => {
+    const { widget, root, refresh } = mount();
+    widget.setSnapshot(cycle()); flush();
+    const pin = action(root, "pin", "feature:deep_research");
+    pin.focus(); pin.click(); flush();
+    expect(root.activeElement).toBe(pin);
+    action(root, "pin", "library").click(); flush();
+    action(root, "fold", "library").click(); flush();
+    const order = () => Array.from(root.querySelectorAll(".meter-section"), (n) => n.getAttribute("data-group"));
+    expect(order()).toEqual(["feature:deep_research", "library", "plan"]);
+    widget.setLanguageMode("en"); flush();
+    expect(action(root, "pin", "library").getAttribute("aria-label")).toBe("Unpin Library storage");
+    expect(action(root, "fold", "library").getAttribute("aria-expanded")).toBe("false");
+    expect(action(root, "fold", "library").textContent).toContain("8 GiB");
+    widget.setSnapshot(cycle("two")); flush();
+    expect(order()).toEqual(["plan", "library", "feature:deep_research"]);
+    expect(action(root, "fold", "library").getAttribute("aria-expanded")).toBe("true");
+    widget.setSnapshot(cycle()); flush();
+    expect(order()).toEqual(["feature:deep_research", "library", "plan"]);
+    action(root, "pin", "feature:deep_research").click(); flush();
+    expect(order()).toEqual(["library", "plan", "feature:deep_research"]);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("cycles through collapsed alerts without saving a temporary disclosure", () => {
+    const { widget, root } = mount();
+    widget.setSnapshot(cycle()); flush();
+    const plan = action(root, "fold", "plan");
+    const research = action(root, "fold", "feature:deep_research");
+    plan.click(); research.click(); flush();
+    expect(plan.textContent).toContain("5h 97%");
+    expect(plan.textContent).toContain("周 0%用尽");
+    expect(research.textContent).toContain("用尽");
+    const alerts = action(root, "alerts");
+    alerts.click(); flush();
+    expect(plan.getAttribute("aria-expanded")).toBe("true");
+    expect(root.querySelector(".alert-target")?.getAttribute("data-meter")).toBe("wham:secondary_window");
+    alerts.click(); flush();
+    expect(plan.getAttribute("aria-expanded")).toBe("false");
+    expect(research.getAttribute("aria-expanded")).toBe("true");
+    action(root, "close").click(); flush();
+    expect(root.activeElement).toBe(action(root, "open"));
+    action(root, "open").click(); flush();
+    expect(action(root, "fold", "feature:deep_research").getAttribute("aria-expanded")).toBe("false");
+    expect(action(root, "fold", "plan").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps the last numbers after expiry, stops counting an expired alert and enables retry at the deadline", () => {
+    const { widget, root, refresh } = mount();
+    const data = cycle();
+    data.meters = [{ ...data.meters[1], resetAt: Date.now() + 1000 }];
+    widget.setSnapshot(data); widget.setBackoffUntil(Date.now() + 2000); flush();
+    action(root, "refresh").click();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(action(root, "alerts")).not.toBeNull();
+    vi.advanceTimersByTime(2100); flush();
+    expect(action(root, "alerts")).toBeNull();
+    expect(root.querySelector(".meter-value")?.textContent).toBe("0% 剩余");
+    expect(root.querySelector(".reset-time")?.textContent).toBe("等待更新");
+    action(root, "refresh").click();
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
+  it("keeps motion and hover choices when resetting the display order", () => {
+    const { widget, root } = mount();
+    widget.setSnapshot(cycle()); flush();
+    action(root, "pin", "library").click(); flush();
+    action(root, "settings").click(); flush();
+    for (const key of ["hover", "motion", "fold-others", "reset-layout"]) { action(root, key).click(); flush(); }
+    expect(action(root, "hover").getAttribute("aria-checked")).toBe("false");
+    expect(action(root, "motion").getAttribute("aria-checked")).toBe("false");
+    expect(action(root, "pin", "library").getAttribute("aria-pressed")).toBe("false");
+    expect(root.querySelectorAll(".folded")).toHaveLength(0);
   });
 });

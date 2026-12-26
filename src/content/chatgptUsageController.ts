@@ -6,23 +6,35 @@ import { CHATGPT_SUBSCRIPTION_REFRESH_MS, currentChatGptMeters, hasMeaningfulVal
 import type { BridgeResponse, EndpointKey, UsageEndpointFetcher, UsageMeter, UsageSnapshot } from "../platforms/types";
 import { sameUsageValues } from "./usagePolling";
 import { asRecord } from "../utils/safeJson";
+import type { Observation } from "./mascot/quota";
 
 export const CHATGPT_REFRESH_MS = 30_000;
 export const CHATGPT_OPERATION_INTERVAL_MS = 5_000;
 type Reason = "startup" | "poll" | "manual" | "operation";
-type EndpointState = { lastSuccess: number; retryAt: number; failures: number; flight?: Promise<void> };
+type EndpointState = { lastSuccess: number; retryAt: number; failures: number; failedRequest?: number; flight?: Promise<void> };
 type Options = {
   fetcher: UsageEndpointFetcher;
-  onSnapshot: (snapshot: UsageSnapshot | null) => void;
+  onSnapshot: (snapshot: UsageSnapshot | null, previousKeys?: string[], origin?: Observation) => void;
   onLoading: (loading: boolean) => void;
   readCache: (scope: string) => Promise<UsageSnapshot | null>;
   writeCache: (snapshot: UsageSnapshot) => Promise<void>;
   now?: () => number;
 };
 
+// Keep transient query errors out of the saved readings. An image refusal
+// captured from an assistant reply does not belong to the feature-list query.
+function readingEndpoint(meter: UsageMeter): EndpointKey | undefined {
+  if (meter.imageLimit || meter.rawKind === "chatgpt.image_recovery") return;
+  if (meter.rawKind === "chatgpt.subscription") return "chatgpt:accountsCheck";
+  if (meter.key === "chatgpt:libraryStorage" || meter.key === "chatgpt:creditBalance") return meter.key;
+  if (meter.key.startsWith("limits_progress:")) return "chatgpt:conversationInit";
+  if (/^(wham|codex|tasks):/.test(meter.key)) return "chatgpt:whamUsage";
+}
+
 export class ChatGptUsageController {
   private snapshot: UsageSnapshot | null = null;
   private scope?: string;
+  private latestScopedRequest = -Infinity;
   private epoch = 0;
   private states = new Map<EndpointKey, EndpointState>();
   private lastOperation = -Infinity;
@@ -42,6 +54,7 @@ export class ChatGptUsageController {
     this.subscriptionTimer = undefined;
     this.epoch++;
     this.scope = undefined;
+    this.latestScopedRequest = -Infinity;
     this.scopeLoad = undefined;
     this.snapshot = null;
     this.states.clear();
@@ -106,7 +119,7 @@ export class ChatGptUsageController {
     const epoch = this.epoch;
     if (key === "chatgpt:creditBalance" && (!scope || (this.scope && this.scope !== scope))) return;
     if (this.scope && !scope) return;
-    await this.adoptScope(scope);
+    if (!await this.adoptScope(scope, requestedAt)) return;
     if (this.disposed || epoch !== this.epoch || (scope && scope !== this.scope)) return;
     if (key === "chatgpt:imageGeneration") {
       const signal = imageSignal(json);
@@ -122,7 +135,7 @@ export class ChatGptUsageController {
       if (signal.kind === "daily_limit") meters.push(...this.stamp([imageLimitMeter(signal)], observedAt, requestedAt));
       this.snapshot = { ...snapshot, source: "intercepted", updatedAt: Math.max(snapshot.updatedAt, observedAt),
         meters };
-      this.publish(signal.kind === "success");
+      this.publish(signal.kind === "success", { image: signal.kind, at: observedAt });
       return;
     }
     const meters = this.stamp(normalizeChatGptEndpoint(key, json, "intercepted"), observedAt, requestedAt);
@@ -197,9 +210,15 @@ export class ChatGptUsageController {
     return state;
   }
 
-  private async adoptScope(scope?: string): Promise<void> {
-    if (!scope) return;
-    if (this.scope === scope) { await this.scopeLoad; return; }
+  private async adoptScope(scope: string | undefined, started: number): Promise<boolean> {
+    if (!scope) return true;
+    if (scope !== this.scope && started < this.latestScopedRequest) return false;
+    this.latestScopedRequest = Math.max(started, this.latestScopedRequest);
+    if (this.scope === scope) {
+      const load = this.scopeLoad;
+      await load;
+      return this.scopeLoad === load;
+    }
     const epoch = this.epoch;
     if (this.scope) this.states.clear();
     this.scope = scope;
@@ -213,14 +232,16 @@ export class ChatGptUsageController {
     this.options.onSnapshot(null);
     this.lastImageRequest = 0;
     this.lastImageObservation = 0;
-    this.scopeLoad = this.options.readCache(scope).then((cached) => {
-      if (epoch !== this.epoch || this.scope !== scope || this.disposed) return;
+    const load = this.options.readCache(scope).then((cached) => {
+      if (epoch !== this.epoch || this.scopeLoad !== load || this.disposed) return;
       if (cached?.scopeKey === scope) {
         this.snapshot = cached;
-        this.publish();
+        this.publish(false, "cache");
       }
     }).catch(() => undefined);
-    await this.scopeLoad;
+    this.scopeLoad = load;
+    await load;
+    return this.scopeLoad === load;
   }
 
   private async query(key: EndpointKey, state: EndpointState, epoch: number): Promise<void> {
@@ -229,12 +250,15 @@ export class ChatGptUsageController {
     try { response = await this.options.fetcher(key); }
     catch { response = { source: "ai-usage-floating-monitor", direction: "main-to-content", requestId: "failed", platform: "chatgpt", ok: false }; }
     if (epoch !== this.epoch || this.disposed) return;
-    if (key === "chatgpt:creditBalance" && (this.states.get(key) !== state ||
-        (response.ok && response.scopeKey !== this.scope))) return;
+    if (this.states.get(key) !== state) return;
+    if (key === "chatgpt:creditBalance" && response.ok && response.scopeKey !== this.scope) return;
     if (response.ok) {
       if (this.scope && !response.scopeKey) return;
-      await this.adoptScope(response.scopeKey);
+      if (!await this.adoptScope(response.scopeKey, response.requestStartedAt ?? started)) return;
       if (epoch !== this.epoch || this.disposed || (response.scopeKey && response.scopeKey !== this.scope)) return;
+      // If this request discovered a workspace switch, retain its own state
+      // while the other flights still belong to the previous workspace.
+      if (!this.states.has(key)) this.states.set(key, state);
       const observedAt = response.observedAt ?? this.now();
       const meters = this.stamp(normalizeChatGptEndpoint(key, response.json), observedAt, response.requestStartedAt ?? started);
       this.clearUnavailableCredits(key, response.json, meters, response.requestStartedAt ?? started);
@@ -250,6 +274,7 @@ export class ChatGptUsageController {
     // A passive response received during this request is newer than its failure.
     if (state.lastSuccess > started) return;
     state.failures++;
+    state.failedRequest = started;
     const status = response.error?.status;
     const denied = status === 403 || status === 404 || (key === "chatgpt:creditBalance" && status === 401);
     if (key === "chatgpt:creditBalance" && denied) this.clearCreditMeter(key, started);
@@ -284,7 +309,7 @@ export class ChatGptUsageController {
     return { platform: "chatgpt", scopeKey: this.scope, meters: [], source: "unknown", updatedAt: this.now(), status: "unknown" };
   }
 
-  private publish(clearEmptyCache = false): void {
+  private publish(clearEmptyCache = false, origin: Observation = "live"): void {
     if (this.disposed) return;
     if (!this.snapshot) this.snapshot = this.empty();
     const now = this.now();
@@ -295,7 +320,14 @@ export class ChatGptUsageController {
     this.snapshot = { ...this.snapshot, meters,
       status: meters.length ? failed || meters.some((meter) => meter.quotaState === "blocked") ? "partial" : "ok" : failed ? "error" : "unknown",
       errorMessage: failed ? meters.length ? "部分查询失败，保留上次数据" : "暂时无法获取额度" : undefined };
-    this.options.onSnapshot(this.snapshot);
+    const previousKeys = meters.filter((meter) => {
+      const key = readingEndpoint(meter);
+      if (!key) return false;
+      const state = this.states.get(key);
+      // A later passive observation can update a row during another source's backoff.
+      return !!state?.failures && (meter.requestStartedAt ?? meter.observedAt ?? 0) <= (state.failedRequest ?? 0);
+    }).map((meter) => meter.key);
+    this.options.onSnapshot(this.snapshot, previousKeys, origin);
     if (this.scope && (meters.length || clearEmptyCache)) {
       const value = this.snapshot;
       this.writes = this.writes.then(() => this.options.writeCache(value)).catch(() => undefined);

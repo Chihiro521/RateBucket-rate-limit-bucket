@@ -1,4 +1,6 @@
 import { UsageWidget } from "../src/content/widget";
+import { memoryLayoutStore } from "../src/storage/panelLayout";
+import { memoryCompanionStore } from "../src/storage/companion";
 import type { PlatformId } from "../src/platforms/types";
 import { copy, isSiteLanguage, type SiteLanguage } from "./copy";
 import { demoSnapshot, isPlatform, platforms } from "./demo-data";
@@ -10,6 +12,8 @@ let widget: UsageWidget | null = null;
 let refreshed = false;
 let refreshTimer: number | undefined;
 let generation = 0;
+let layoutStore = memoryLayoutStore();
+let companionStore = memoryCompanionStore();
 
 function tellParent(event: "ready" | "configured" | "refreshed" | "language", extra: object = {}): void {
   if (window.parent !== window) window.parent.postMessage({ type: "ratebucket-demo", event, ...extra }, window.location.origin);
@@ -26,8 +30,8 @@ function updateCopy(): void {
 
 function toggle(): void {
   const shadow = document.getElementById("ai-usage-floating-monitor")?.shadowRoot;
-  const button = shadow?.querySelector<HTMLButtonElement>(".collapsed,.gpt-restore-chip") ??
-    shadow?.querySelector<HTMLButtonElement>(".actions .icon-button:last-child");
+  const button = shadow?.querySelector<HTMLButtonElement>('[data-action="friend-back"], [data-action="back"]') ??
+    shadow?.querySelector<HTMLButtonElement>('[data-action="open"], [data-action="close"]');
   button?.click();
 }
 
@@ -49,7 +53,7 @@ function mount(): void {
   window.clearTimeout(refreshTimer);
   refreshTimer = undefined;
   widget?.destroy();
-  widget = new UsageWidget(platform, refresh, { onLanguageModeSave: (mode) => {
+  widget = new UsageWidget(platform, refresh, { layoutStore, companionStore, onLanguageModeSave: (mode) => {
     language = mode === "auto" ? (navigator.language.toLowerCase().startsWith("zh") ? "zh-CN" : "en") : mode;
     updateCopy();
     widget?.setSnapshot(demoSnapshot(platform, language, refreshed));
@@ -61,7 +65,7 @@ function mount(): void {
   updateCopy();
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (generation !== currentGeneration) return;
-    toggle();
+    widget?.openPanel();
     tellParent("ready");
   }));
 }
@@ -78,7 +82,12 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
     else { widget?.setLanguageMode(language); widget?.setSnapshot(demoSnapshot(platform, language, refreshed)); updateCopy(); tellParent("configured"); }
   } else if (data.action === "toggle") toggle();
   else if (data.action === "refresh") refresh();
-  else if (data.action === "reset") { refreshed = false; mount(); }
+  else if (data.action === "reset") {
+    refreshed = false;
+    layoutStore = memoryLayoutStore();
+    companionStore = memoryCompanionStore();
+    mount();
+  }
 });
 
 window.addEventListener("pagehide", () => { generation += 1; window.clearTimeout(refreshTimer); widget?.destroy(); });

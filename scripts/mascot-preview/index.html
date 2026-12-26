@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>小千寻 · 动作预览 — RateBucket</title>
+  <style>/* STYLES */</style>
+</head>
+<body>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <symbol id="twinkle" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 0C13.8 8.6 15.4 10.2 24 12C15.4 13.8 13.8 15.4 12 24C10.2 15.4 8.6 13.8 0 12C8.6 10.2 10.2 8.6 12 0Z"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 4Q6 1.8 8 3L22 11Q23.4 12 22 13L8 21Q6 22 6 20Z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4.5" d="M7 5v14M17 5v14"/></symbol>
+    <symbol id="list" viewBox="0 0 24 24"><path d="M2 5h18M2 11h10M2 17h7"/><path fill="currentColor" stroke="none" d="M15 11v11l9-5.5z"/></symbol>
+    <symbol id="loop" viewBox="0 0 24 24"><path d="M17 2l4 4-4 4M21 6H7a5 5 0 0 0-5 5M7 22l-4-4 4-4M3 18h14a5 5 0 0 0 5-5"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14A9.5 9.5 0 1 1 10 3a8 8 0 0 0 11 11Z"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></symbol>
+  </defs>
+</svg>
+<main>
+  <header>
+    <div class="brand"><span class="seal"><svg><use href="#twinkle"/></svg></span>RateBucket</div>
+    <div class="rule"></div>
+    <button id="night" aria-label="切换深色背景" aria-pressed="false" title="切换背景"><svg><use href="#moon"/></svg></button>
+  </header>
+  <div class="layout">
+    <section class="stage" aria-label="小千寻互动区域">
+      <div class="scene" id="scene">
+        <div class="sky" aria-hidden="true"><svg><use href="#twinkle"/></svg><svg><use href="#twinkle"/></svg><svg><use href="#twinkle"/></svg><svg><use href="#twinkle"/></svg></div>
+        <div class="zoom" role="group" aria-label="显示方式">
+          <button id="reference" aria-pressed="false">对照原画</button>
+          <button id="closeup" aria-pressed="false">看表情</button>
+          <button id="large" aria-pressed="true">看全身</button>
+          <button id="actual" aria-pressed="false">原尺寸</button>
+        </div>
+        <div class="position"><div id="chip"></div></div>
+        <canvas id="portrait" width="492" height="456" aria-label="小千寻表情特写" hidden></canvas>
+        <div class="caption"><svg><use href="#twinkle"/></svg><span id="current" aria-live="polite">准备中</span><span id="formula" aria-hidden="true" hidden></span><svg><use href="#twinkle"/></svg></div>
+      </div>
+      <div class="transport" aria-label="播放控制">
+        <button class="solid" id="toggle" aria-label="暂停" title="暂停或继续"><svg><use href="#pause"/></svg></button>
+        <input type="range" min="0" max="1000" step="1" value="0" id="seek" aria-label="动作进度">
+        <output id="duration">0.0 s</output>
+        <button id="speed" aria-pressed="false" aria-label="半速慢放" title="半速慢放">1×</button>
+        <button id="repeat" aria-pressed="false" aria-label="循环当前动作" title="循环当前动作"><svg><use href="#loop"/></svg></button>
+      </div>
+    </section>
+    <aside>
+      <div class="intro"><div class="kicker">人物动画</div><h1>小千寻</h1></div>
+      <p id="hint"><span id="cheekHint">戳左边脸颊会鼓脸，戳右边会笑。</span><br>按住揉头，双击护帽。</p>
+      <div id="activity" role="group" aria-label="陪伴状态" aria-describedby="habit">
+        <button data-level="quiet" title="捧书偷瞄，平时安静陪伴">安静</button>
+        <button data-level="normal" title="和兔兔哼歌，偶尔自己玩">日常</button>
+        <button data-level="lively" title="眨眼招手，喜欢追蝴蝶">活泼</button>
+      </div>
+      <p id="habit" aria-live="polite"></p>
+      <div class="group" role="group" aria-label="动作分类">
+        <button id="facesTab" aria-controls="faces" aria-pressed="false">表情动作 <small>8</small></button>
+        <button id="kaomojiTab" aria-controls="kaomoji" aria-pressed="false">颜文字 <small>8</small></button>
+        <button id="actionsTab" aria-controls="actions" aria-pressed="true">日常互动 <small>16</small></button>
+      </div>
+      <div id="faces" class="portraits" role="group" aria-label="选择表情" hidden></div>
+      <div id="kaomoji" class="portraits" role="group" aria-label="选择颜文字" hidden></div>
+      <div id="actions" role="group" aria-label="选择互动"></div>
+      <div class="tours">
+        <button id="levelTour" aria-pressed="false"><svg><use href="#play"/></svg><span>连播本档</span></button>
+        <button id="tour" aria-pressed="false"><svg><use href="#list"/></svg><span>连播全部</span></button>
+      </div>
+    </aside>
+  </div>
+  <footer>胶囊使用示例读数　<span>·</span>　按空格暂停，左右键切换动作</footer>
+</main>
+<img id="original" src="__ART__" alt="" hidden>
+<img id="wave-art" src="__WAVE__" alt="" hidden>
+<img id="read-art" src="__READ__" alt="" hidden>
+<img id="hat-art" src="__HAT__" alt="" hidden>
+<script>/* SCRIPT */</script>
+</body>
+</html>

@@ -8,6 +8,53 @@ export type ResolvedLanguage = "zh-CN" | "en";
 export const DEFAULT_LANGUAGE_MODE: LanguageMode = "auto";
 
 const ZH_TEXT = {
+  "action.pin": "置顶{label}",
+  "action.unpin": "取消置顶{label}",
+  "action.fold": "折叠{label}",
+  "action.unfold": "展开{label}",
+  "action.nextAlert": "定位下一项预警",
+  "action.retry": "重试",
+  "settings.layout": "面板布局",
+  "settings.scope": "仅在 {platform} 记住这些设置",
+  "settings.scopeGpt": "按当前账号和工作空间分别保存",
+  "settings.temporary": "工作空间尚未确认，暂不保存布局",
+  "settings.unsaved": "布局未保存，本页仍可使用",
+  "settings.hover": "悬停显示快捷详情",
+  "settings.motion": "界面动效",
+  "settings.reset": "恢复默认布局",
+  "settings.foldOthers": "折叠次要项目",
+  "settings.expandAll": "展开全部",
+  "settings.layoutHint": "点亮星标置顶，点按箭头折叠。",
+  "settings.savedPins": "已置顶 {pins} 项 · 折叠 {folds} 项",
+  "quick.title": "{platform} 额度速览",
+  "quick.five": "5 小时",
+  "quick.week": "本周",
+  "quick.low": "{label}额度偏低",
+  "quick.empty": "{label}额度已用尽",
+  "quick.used": "已用",
+  "quick.expire": "{duration}后到期",
+  "quick.expired": "已到期，等待更新",
+  "quick.pending": "等待更新",
+  "quick.estimate": "估算",
+  "quick.stale": "数据较旧",
+  "quick.previous": "上次读数",
+  "quick.estimateOnly": "仅统计本地发送次数，实际额度未知",
+  "meter.localCount": "约 {count} 次",
+  "quick.loading": "正在更新",
+  "quick.unavailable": "暂时无法获取额度，请稍后刷新",
+  "quick.signIn": "请登录 {platform} 后刷新额度",
+  "quick.geminiWait": "等待 Gemini 页面提供用量信息",
+  "quick.claudeTeam": "尚未识别 Claude 工作空间，请确认登录后刷新",
+  "quick.network": "网络连接失败，请稍后刷新",
+  "quick.rateLimited": "查询过于频繁，请稍后重试",
+  "quick.featureLimit": "部分功能已受限，请查看对应项目",
+  "quick.partial": "部分查询失败，显示最近读数",
+  "quick.lowFlag": "偏低",
+  "quick.emptyFlag": "用尽",
+  "quick.restricted": "受限",
+  "quick.unknown": "暂无读数",
+  "quick.unknownChip": "暂无",
+  "quick.alertSingle": "1 项预警",
   "action.closeSettings": "关闭设置",
   "action.collapseWidget": "收起用量组件",
   "action.hidePanel": "隐藏用量面板",
@@ -52,6 +99,53 @@ const ZH_TEXT = {
 export type TextKey = keyof typeof ZH_TEXT;
 
 const EN_TEXT: Record<TextKey, string> = {
+  "action.pin": "Pin {label}",
+  "action.unpin": "Unpin {label}",
+  "action.fold": "Collapse {label}",
+  "action.unfold": "Expand {label}",
+  "action.nextAlert": "Show next alert",
+  "action.retry": "Retry",
+  "settings.layout": "Panel layout",
+  "settings.scope": "Saved separately for {platform}",
+  "settings.scopeGpt": "Saved for this account and workspace",
+  "settings.temporary": "Layout is temporary until workspace confirmation",
+  "settings.unsaved": "Layout not saved. Changes apply on this page.",
+  "settings.hover": "Show details on hover",
+  "settings.motion": "Interface animations",
+  "settings.reset": "Reset layout",
+  "settings.foldOthers": "Collapse other items",
+  "settings.expandAll": "Expand all",
+  "settings.layoutHint": "Star to pin. Use the arrows to collapse.",
+  "settings.savedPins": "{pins} pinned · {folds} collapsed",
+  "quick.title": "{platform} at a glance",
+  "quick.five": "5 hours",
+  "quick.week": "Weekly",
+  "quick.low": "{label} running low",
+  "quick.empty": "{label} limit reached",
+  "quick.used": "Used",
+  "quick.expire": "Expires in {duration}",
+  "quick.expired": "Expired · Awaiting update",
+  "quick.pending": "Awaiting update",
+  "quick.estimate": "Estimate",
+  "quick.stale": "Stale",
+  "quick.previous": "Previous",
+  "quick.estimateOnly": "Local send count only. Actual allowance unknown.",
+  "meter.localCount": "≈ {count} sent",
+  "quick.loading": "Updating",
+  "quick.unavailable": "Usage unavailable. Try refreshing later.",
+  "quick.signIn": "Sign in to {platform} and refresh usage.",
+  "quick.geminiWait": "Waiting for usage details from the Gemini page.",
+  "quick.claudeTeam": "Claude workspace not found. Check your sign-in and refresh.",
+  "quick.network": "Connection failed. Try refreshing later.",
+  "quick.rateLimited": "Too many requests. Try again later.",
+  "quick.featureLimit": "Some features are limited. See the affected readings.",
+  "quick.partial": "Some queries failed. Showing last readings.",
+  "quick.lowFlag": "Low",
+  "quick.emptyFlag": "Empty",
+  "quick.restricted": "Limited",
+  "quick.unknown": "No readings yet",
+  "quick.unknownChip": "N/A",
+  "quick.alertSingle": "1 alert",
   "action.closeSettings": "Close settings",
   "action.collapseWidget": "Collapse usage widget",
   "action.hidePanel": "Hide usage panel",
@@ -166,6 +260,12 @@ const STATUS_LABELS: Record<ResolvedLanguage, Record<string, string>> = {
 };
 
 const METER_LABELS_ZH: Record<string, string> = {
+  "5h": "5 小时",
+  "7d all models": "全模型每周额度",
+  "7d Sonnet": "Sonnet 每周额度",
+  "7d Opus": "Opus 每周额度",
+  "7d Design / Omelette": "Design / Omelette 每周额度",
+  "Extra Usage": "额外用量",
   "Library storage": "文件库空间",
   "Available resets": "可用重置次数",
   "File Upload": "文件上传",
@@ -340,11 +440,16 @@ export function formatSubscriptionExpiryLocalized(
   return `${verb} ${exact}`;
 }
 
-function planPercent(remaining: number): string {
+export function planPercent(remaining: number): string {
   // Keep a fractional balance distinct from a fully depleted or untouched window.
   if (remaining > 0 && remaining < 0.1) return "<0.1";
   if (remaining < 100 && remaining > 99.9) return ">99.9";
   return String(Math.round(remaining * 10) / 10);
+}
+
+export function displayPercent(meter: UsageMeter, value: number): string {
+  const rounded = Math.round(value);
+  return isChatGptPlanWindow(meter) || rounded === 0 || rounded === 100 ? planPercent(value) : String(rounded);
 }
 
 export function formatPlanChipLocalized(language: ResolvedLanguage, meter: UsageMeter): string {
@@ -390,10 +495,11 @@ export function formatMeterValueLocalized(
   if (meter.rawKind === "chatgpt.subscription") {
     return formatSubscriptionRemainingLocalized(language, meter);
   }
+  if (meter.source === "estimate" && meter.key === "local:sent-count" && typeof meter.used === "number") {
+    return t(language, "meter.localCount", { count: meter.used });
+  }
   if (typeof meter.remainingPercent === "number") {
-    return t(language, "meter.remainingPercent", {
-      percent: isChatGptPlanWindow(meter) ? planPercent(meter.remainingPercent) : Math.round(meter.remainingPercent)
-    });
+    return t(language, "meter.remainingPercent", { percent: displayPercent(meter, meter.remainingPercent) });
   }
   if (typeof meter.remaining === "number" && typeof meter.total === "number") {
     return `${meter.remaining}/${meter.total}`;
@@ -409,7 +515,7 @@ export function formatMeterValueLocalized(
   }
   if (typeof meter.usedPercent === "number") {
     return t(language, "meter.usedPercent", {
-      percent: Math.round(meter.usedPercent)
+      percent: displayPercent(meter, meter.usedPercent)
     });
   }
   return t(language, "meter.unknown");
@@ -463,6 +569,11 @@ export function formatMeterLabelLocalized(
   language: ResolvedLanguage,
   meter: UsageMeter
 ): string {
+  if (isChatGptPlanWindow(meter)) {
+    if (meter.windowSeconds === 18_000) return language === "zh-CN" ? "5 小时窗口" : "5-hour window";
+    if (meter.windowSeconds === 604_800) return language === "zh-CN" ? "每周窗口" : "Weekly window";
+  }
+  if (meter.key === "local:sent-count") return language === "zh-CN" ? "本地发送" : "Sent locally";
   if (meter.creditScope === "workspace") return language === "zh-CN" ? "工作空间额度" : "Workspace credits";
   if (meter.creditScope === "personal") return language === "zh-CN" ? "个人积分" : "Personal credits";
   if (meter.workspace?.plan) {
